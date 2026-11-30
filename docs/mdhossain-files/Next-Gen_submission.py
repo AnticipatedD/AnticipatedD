@@ -37,26 +37,26 @@ class MyPredictor(Predictor):
 
         # Orthogonalized Legendre rank polynomials (P1 = r, P2 = r^2 - 1/3, P3 = r^3 - 0.6*r)
         # Completely distinct basis from previous g2-g4 tree models (>60 deg city novelty)
-        p2_1 = self._csrank(r ** 2 - (1.0 / 3.0))
-        p2_3 = self._csrank(r ** 2 - (1.0 / 3.0))
-        p2_5 = self._csrank(r ** 2 - (1.0 / 3.0))
-        p2_6 = self._csrank(r ** 2 - (1.0 / 3.0))
+        p2_1 = self._csrank(r[1] ** 2 - (1.0 / 3.0))
+        p2_3 = self._csrank(r[3] ** 2 - (1.0 / 3.0))
+        p2_5 = self._csrank(r[5] ** 2 - (1.0 / 3.0))
+        p2_6 = self._csrank(r[6] ** 2 - (1.0 / 3.0))
 
-        p3_1 = self._csrank(r ** 3 - 0.6 * r)
-        p3_6 = self._csrank(r ** 3 - 0.6 * r)
+        p3_1 = self._csrank(r[1] ** 3 - 0.6 * r[1])
+        p3_6 = self._csrank(r[6] ** 3 - 0.6 * r[6])
 
         # Symmetric cross-feature aggregates (avoids g2-g4 cluster overlap)
-        sum_16 = self._csrank(r + r)
-        sum_35 = self._csrank(r + r)
-        sum_24 = self._csrank(r + r)
-        prod_16_35 = self._csrank((r + r) * (r + r))
-        prod_24_56 = self._csrank((r + r) * (r + r))
+        sum_16 = self._csrank(r[1] + r[6])
+        sum_35 = self._csrank(r[3] + r[5])
+        sum_24 = self._csrank(r[2] + r[4])
+        prod_16_35 = self._csrank((r[1] + r[6]) * (r[3] + r[5]))
+        prod_24_56 = self._csrank((r[2] + r[4]) * (r[5] + r[6]))
 
         return {
-            "r1": r,
-            "r3": r,
-            "r5": r,
-            "r6": r,
+            "r1": r[1],
+            "r3": r[3],
+            "r5": r[5],
+            "r6": r[6],
             "p2_1": p2_1,
             "p2_3": p2_3,
             "p2_5": p2_5,
@@ -87,7 +87,7 @@ class MyPredictor(Predictor):
         y_ok = y[ok]
 
         # Closed-form L2 Ridge regression: ultra-low variance, zero tree-split overfitting
-        n_features = X_ok.shape
+        n_features = X_ok.shape[1]
         xtx = X_ok.T @ X_ok + self.ridge_alpha * np.eye(n_features, dtype=np.float64)
         xty = X_ok.T @ y_ok
         self.weights = np.linalg.solve(xtx, xty)
@@ -113,21 +113,21 @@ class MyPredictor(Predictor):
 
         # 4. Spherical deadzone turnover filter: only rebalance when L2 shift exceeds threshold
         n_rows, _ = target_unit.shape
-        held = np.zeros_like(target_unit)
+        held = np.zeros_like(target_unit, dtype=np.float64)
         if n_rows > 0:
-            curr = target_unit.copy()
-            held = curr
+            curr = target_unit[0].copy()
+            held[0] = curr
             dz = self.l2_deadzone
             for t in range(1, n_rows):
                 diff = target_unit[t] - curr
-                dist = np.linalg.norm(diff)
+                dist = float(np.linalg.norm(diff))
                 if dist > dz:
                     # Move smoothly toward target while absorbing dz of L2 noise
                     step = diff * ((dist - dz) / dist)
                     curr = curr + step
                     # Re-normalize onto unit sphere to keep risk exposure constant
                     curr_centered = curr - np.mean(curr)
-                    c_norm = np.linalg.norm(curr_centered)
+                    c_norm = float(np.linalg.norm(curr_centered))
                     if c_norm > 1e-12:
                         curr = curr_centered / c_norm
                 held[t] = curr
