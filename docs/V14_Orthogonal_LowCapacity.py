@@ -23,22 +23,22 @@ class MyPredictor(Predictor):
             "objective": "reg:pseudohubererror",
             "huber_slope": 0.015,
             "max_depth": 2,
-            "eta": 0.03,
-            "subsample": 0.75,
-            "colsample_bytree": 0.75,
-            "min_child_weight": 920,
-            "reg_lambda": 25.0,
-            "reg_alpha": 2.0,
+            "eta": 0.01,
+            "subsample": 0.8,
+            "colsample_bytree": 0.8,
+            "min_child_weight": 912,
+            "reg_lambda": 5.0,
+            "reg_alpha": 1.0,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.n_rounds = 30
+        self.n_rounds = 24
 
         # Multi-day causal filter + hysteresis band (eliminates -0.2446 turnover bleed)
         self.ema1_span = 200
-        self.ema2_span = 130
+        self.ema2_span = 140
         self.slow_span = 1800
-        self.trade_band = 0.34
+        self.trade_band = 0.28
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -106,7 +106,7 @@ class MyPredictor(Predictor):
             self.models.append(xgb.train(p, dtrain, num_boost_round=self.n_rounds))
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert len(self.models) > 0
+        assert len(self.models) > 2
         X, tickers, index, cs_disp = self._design(features)
         dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
 
@@ -120,18 +120,18 @@ class MyPredictor(Predictor):
 
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
+        z = p.div(scale, axis=0).fillna(0.0).clip(-2.5, 2.5)
 
         disp_ref = cs_disp.shift(1).expanding(min_periods=1).median().replace(0.0, np.nan)
-        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(0.50, 1.60)
+        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(0.05, 1.00)
 
-        target_pos = (np.sign(z) * (z.abs() ** 1.38)).mul(disp_gate, axis=0)
+        target_pos = (np.sign(z) * (z.abs() ** 1.45)).mul(disp_gate, axis=0)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 2:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
