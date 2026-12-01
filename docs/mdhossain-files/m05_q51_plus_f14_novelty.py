@@ -83,40 +83,57 @@ class MyPredictor(Predictor):
         return p.div(p.std(axis=1).replace(0.0, np.nan), axis=0).fillna(0.0)
 
     def _design(self, features: pd.DataFrame):
-        g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
-        t = {i: self._robust_tanh(g[i]) for i in range(1, 7)}
-        r = {i: self._csrank(g[i]) for i in range(1, 7)}
+        g1 = features["Feature.1"]
+        g2 = features["Feature.2"]
+        g3 = features["Feature.3"]
+        g4 = features["Feature.4"]
+        g5 = features["Feature.5"]
+        g6 = features["Feature.6"]
 
-        energy = (t[2].abs() + t[5].abs() + t[6].abs()) / 3.0
-        rat_15 = self._csrank((t[1] - t[5]) / (0.5 + energy))
-        rat_63 = self._csrank((t[6] - t[3]) / (0.5 + energy))
-        rat_54 = self._csrank((t[5] - t[4]) / (0.5 + energy))
-        geom_156 = np.sign(t[1] - t[5]) * np.sqrt((t[1] - t[5]).abs() * r[6].abs())
-        geom_634 = np.sign(t[6] - t[3]) * np.sqrt((t[6] - t[3]).abs() * r[4].abs())
+        t1 = self._robust_tanh(g1)
+        t2 = self._robust_tanh(g2)
+        t3 = self._robust_tanh(g3)
+        t4 = self._robust_tanh(g4)
+        t5 = self._robust_tanh(g5)
+        t6 = self._robust_tanh(g6)
+
+        r1 = self._csrank(g1)
+        r2 = self._csrank(g2)
+        r3 = self._csrank(g3)
+        r4 = self._csrank(g4)
+        r5 = self._csrank(g5)
+        r6 = self._csrank(g6)
+
+        energy = (t2.abs() + t5.abs() + t6.abs()) / 3.0
+        rat_15 = self._csrank((t1 - t5) / (0.5 + energy))
+        rat_63 = self._csrank((t6 - t3) / (0.5 + energy))
+        rat_54 = self._csrank((t5 - t4) / (0.5 + energy))
+        geom_156 = np.sign(t1 - t5) * np.sqrt((t1 - t5).abs() * r6.abs())
+        geom_634 = np.sign(t6 - t3) * np.sqrt((t6 - t3).abs() * r4.abs())
         alpha_blocks = [
             rat_15,
             rat_63,
             rat_54,
             geom_156,
             geom_634,
-            (r[1] - r[3]) * r[5],
-            t[1] * t[6],
-            t[3] * t[5],
-            t[6],
+            (r1 - r3) * r5,
+            t1 * t6,
+            t3 * t5,
+            t6,
         ]
 
-        d21 = g[2] - g[1]
+        d21 = g2 - g1
         nov_blocks = [
             self._csrank(d21),
-            self._csrank(self._orthogonalize(g[3] - g[1], d21)),
-            self._csrank(self._orthogonalize(g[4] - g[1], d21)),
-            (r[2] - r[1]) * r[3],
-            (r[3] - r[1]) * r[4],
-            (r[4] - r[2]) * r[1],
-            r[2] * r[3],
-            r[1] * r[4],
-            r[1],
-            r[2],
+            self._csrank(self._orthogonalize(g3 - g1, d21)),
+            self._csrank(self._orthogonalize(g4 - g1, d21)),
+            (r2 - r1) * r3,
+            (r3 - r1) * r4,
+            (r4 - r2) * r1,
+            r2 * r3,
+            r1 * r4,
+            r1,
+            r2,
         ]
 
         tickers = list(rat_15.columns)
@@ -161,10 +178,11 @@ class MyPredictor(Predictor):
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
+        n_rows = arr.shape[0]
         held = arr.copy()
-        if arr.shape[0] > 1:
+        if n_rows > 1:
             curr = arr[0].copy()
-            for t in range(1, arr.shape[0]):
+            for t in range(1, n_rows):
                 diff = arr[t] - curr
                 curr = curr + np.sign(diff) * np.maximum(np.abs(diff) - self.trade_band, 0.0)
                 held[t] = curr
