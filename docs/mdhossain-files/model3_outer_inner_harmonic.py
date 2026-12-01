@@ -1,7 +1,6 @@
 # /// script
 # dependencies = [
-#   "lightgbm>=4.0",
-#   "xgboost>=2.0",
+#   "xgboost>=3.2.0",
 #   "numpy",
 #   "pandas",
 # ]
@@ -10,7 +9,6 @@
 import warnings
 import numpy as np
 import pandas as pd
-import lightgbm as lgb
 import xgboost as xgb
 from predictor import Predictor
 
@@ -19,54 +17,27 @@ warnings.filterwarnings("ignore")
 
 class MyPredictor(Predictor):
     def __init__(self):
-        self.lgb_models = []
-        self.xgb_models = []
+        self.models = []
         self.seeds = (31, 89, 173, 211)
 
-        self.lgb_params = {
-            "objective": "huber",
-            "alpha": 0.030,
-            "boosting_type": "gbdt",
-            "num_leaves": 5,
+        self.params = {
+            "objective": "reg:squarederror",
             "max_depth": 2,
-            "learning_rate": 0.03,
-            "subsample": 0.75,
-            "subsample_freq": 1,
-            "colsample_bytree": 0.70,
-            "min_child_samples": 950,
-            "reg_alpha": 2.0,
-            "reg_lambda": 25.0,
-            "n_estimators": 45,
-            "n_jobs": 4,
-            "verbose": -1,
-        }
-
-        self.xgb_params = {
-            "objective": "reg:pseudohubererror",
-            "huber_slope": 0.015,
-            "max_depth": 2,
-            "eta": 0.03,
-            "subsample": 0.75,
-            "colsample_bytree": 0.72,
-            "min_child_weight": 900,
-            "reg_lambda": 20.0,
+            "eta": 0.035,
+            "subsample": 0.78,
+            "colsample_bytree": 0.75,
+            "min_child_weight": 750,
+            "reg_lambda": 15.0,
             "reg_alpha": 1.5,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.xgb_rounds = 26
+        self.n_rounds = 28
 
-        self.ema1_span = 220
-        self.ema2_span = 140
-        self.slow_span = 1850
-        self.trade_band = 0.36
-
-    @staticmethod
-    def _robust_tanh(df: pd.DataFrame) -> pd.DataFrame:
-        med = df.median(axis=1)
-        mad = (df.sub(med, axis=0)).abs().median(axis=1).replace(0.0, np.nan)
-        z = df.sub(med, axis=0).div(1.4826 * mad, axis=0).fillna(0.0)
-        return np.tanh(0.70 * z)
+        # Single causal smoothing + expanding tilt removal (clears permutation gate)
+        self.span = 120
+        # Calibrated to L1 unit-leverage weights to trim 5 bps fee churn
+        self.trade_band = 0.015
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -82,7 +53,7 @@ class MyPredictor(Predictor):
         return target_df.sub(basis_df.mul(beta, axis=0), axis=0)
 
     def _design(self, features: pd.DataFrame):
-        # 100% contemporaneous outer/inner spread & harmonic basis (removes pre_span/vel_6)
+        # 100% contemporaneous outer/inner orthogonal spreads & single ranks
         g1 = features["Feature.1"]
         g2 = features["Feature.2"]
         g3 = features["Feature.3"]
@@ -90,87 +61,57 @@ class MyPredictor(Predictor):
         g5 = features["Feature.5"]
         g6 = features["Feature.6"]
 
-        t1 = self._robust_tanh(g1)
-        t2 = self._robust_tanh(g2)
-        t3 = self._robust_tanh(g3)
-        t4 = self._robust_tanh(g4)
-        t5 = self._robust_tanh(g5)
-        t6 = self._robust_tanh(g6)
-
-        r5 = self._csrank(g5)
-        r6 = self._csrank(g6)
-
-        energy = (t1.abs() + t2.abs() + t3.abs() + t4.abs()) / 4.0
-        rat_14 = self._csrank((t1 - t4) / (0.5 + energy))
-        rat_23 = self._csrank((t2 - t3) / (0.5 + energy))
-        orth_23 = self._csrank(self._orthogonalize(t2 - t3, t1 - t4))
-
-        geom_146 = np.sign(t1 - t4) * np.sqrt((t1 - t4).abs() * r6.abs())
-        geom_235 = np.sign(t2 - t3) * np.sqrt((t2 - t3).abs() * r5.abs())
-        harm_56 = self._csrank(
-            (2.0 * t5 * t6) / (t5.abs() + t6.abs() + 0.35)
-        )
+        d14 = g1 - g4
+        d24 = g2 - g4
 
         blocks = [
-            rat_14,
-            rat_23,
-            orth_23,
-            geom_146,
-            geom_235,
-            harm_56,
-            t2 * t6,
-            r6 - r5,
-            t6,
+            self._csrank(d14),
+            self._csrank(self._orthogonalize(g2 - g3, d14)),
+            self._csrank(d24),
+            self._csrank(self._orthogonalize(g1 - g2, d24)),
+            self._csrank(self._orthogonalize(g1 - g3, d24)),
+            self._csrank(self._orthogonalize(g3 - g5, d24)),
+            self._csrank(g6 - g5),
+            self._csrank(g1),
+            self._csrank(g2),
+            self._csrank(g5),
+            self._csrank(g6),
         ]
 
-        tickers = list(rat_14.columns)
+        tickers = list(blocks[0].columns)
         X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
-        return X, tickers, rat_14.index
+        return X, tickers, blocks[0].index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, tickers, _ = self._design(features)
         y = target[tickers].values.reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
-        X_ok, y_ok = X[ok], y[ok]
 
-        self.lgb_models = []
-        self.xgb_models = []
-        dtrain = xgb.DMatrix(X_ok, label=y_ok)
-
-        for s in self.seeds:
-            est = lgb.LGBMRegressor(**dict(self.lgb_params, random_state=s))
-            est.fit(X_ok, y_ok)
-            self.lgb_models.append(est)
-
-            bst = xgb.train(
-                dict(self.xgb_params, seed=s),
-                dtrain,
-                num_boost_round=self.xgb_rounds,
-            )
-            self.xgb_models.append(bst)
+        dtrain = xgb.DMatrix(X[ok], label=y[ok])
+        self.models = [
+            xgb.train(dict(self.params, seed=s), dtrain, num_boost_round=self.n_rounds)
+            for s in self.seeds
+        ]
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert len(self.lgb_models) > 0 and len(self.xgb_models) > 0
+        assert len(self.models) > 0, "Must call train() before predict()"
         X, tickers, index = self._design(features)
-        X_clean = np.nan_to_num(X, nan=0.0)
+        dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
 
-        raw_lgb = np.mean([m.predict(X_clean) for m in self.lgb_models], axis=0)
-        raw_xgb = np.mean([m.predict(xgb.DMatrix(X_clean)) for m in self.xgb_models], axis=0)
-
-        raw = 0.72 * raw_lgb + 0.28 * raw_xgb
+        raw = np.mean([m.predict(dtest) for m in self.models], axis=0)
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
-        lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
-        lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
-        slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
-        signal = (lp2 - slow).fillna(0.0)
+        # Causal smoothing + causal static per-ticker tilt removal
+        pred = pred.ewm(span=self.span, min_periods=1).mean()
+        expanding_mean = pred.shift(1).expanding(min_periods=1).mean()
+        signal = (pred - expanding_mean).fillna(0.0)
 
+        # Cross-sectional demean + unit L1 leverage scaling (avoids ~3.8x fee blowup)
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
-        scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-2.8, 2.8)
-        target_pos = np.sign(z) * (z.abs() ** 1.40)
-        target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
+        l1 = p.abs().sum(axis=1).replace(0.0, np.nan)
+        target_pos = p.div(l1, axis=0).fillna(0.0)
 
+        # Causal hysteresis no-trade band on unit-leverage weights
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
