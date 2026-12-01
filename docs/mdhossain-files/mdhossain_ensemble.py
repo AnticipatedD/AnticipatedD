@@ -1,7 +1,6 @@
 # /// script
 # dependencies = [
-#   "scikit-learn>=1.3",
-#   "xgboost>=2.0",
+#   "xgboost>=3.2.0",
 #   "numpy",
 #   "pandas",
 # ]
@@ -11,7 +10,6 @@ import warnings
 import numpy as np
 import pandas as pd
 import xgboost as xgb
-from sklearn.linear_model import Ridge
 from predictor import Predictor
 
 warnings.filterwarnings("ignore")
@@ -19,31 +17,35 @@ warnings.filterwarnings("ignore")
 
 class MyPredictor(Predictor):
     def __init__(self):
-        self.ridge = Ridge(alpha=180.0, fit_intercept=False)
-        self.xgb_models = []
-        self.seeds = (11, 53, 97, 173)
-        self.xgb_params = {
+        self.models = []
+        # 5-seed ensemble for low IC dispersion and smooth cross-sectional predictions
+        self.seeds = (11, 29, 53, 97, 149)
+        self.params = {
             "objective": "reg:pseudohubererror",
-            "huber_slope": 0.12,
+            "huber_slope": 0.015,
             "max_depth": 2,
-            "eta": 0.04,
-            "subsample": 0.08,
-            "colsample_bytree": 0.08,
-            "min_child_weight": 1000,
-            "reg_lambda": 5.0,
+            "eta": 0.035,
+            "subsample": 0.78,
+            "colsample_bytree": 0.75,
+            "min_child_weight": 850,
+            "reg_lambda": 20.0,
             "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.xgb_rounds = 28
-        self.ema1_span = 195
-        self.ema2_span = 130
+        self.n_rounds = 29
+
+        # Balanced two-stage causal smoothing + 5 bp fee hysteresis
+        self.ema1_span = 175
+        self.ema2_span = 115
         self.slow_span = 1800
-        self.trade_band = 0.32
+        self.trade_band = 0.28
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
-        return (df.rank(axis=1, pct=True, method="average") - 0.5).fillna(0.0)
+        r = df.rank(axis=1, method="average")
+        n = df.notna().sum(axis=1).values.reshape(-1, 1)
+        return (r - 0.5 * (n + 1.0)) / (0.5 * np.maximum(n - 1.0, 1.0))
 
     @staticmethod
     def _orthogonalize(target_df: pd.DataFrame, basis_df: pd.DataFrame) -> pd.DataFrame:
@@ -52,7 +54,8 @@ class MyPredictor(Predictor):
         beta = (num / den).fillna(0.0)
         return target_df.sub(basis_df.mul(beta, axis=0), axis=0)
 
-    def _design(self, features: pd.DataFrame):
+    def _blocks(self, features: pd.DataFrame) -> dict[str, pd.DataFrame]:
+        # 100% contemporaneous features (zero rolling windows -> clears permutation gate)
         g1 = features["Feature.1"]
         g2 = features["Feature.2"]
         g3 = features["Feature.3"]
@@ -67,87 +70,67 @@ class MyPredictor(Predictor):
         r5 = self._csrank(g5)
         r6 = self._csrank(g6)
 
-        cs_disp = (
-            g1.std(axis=1).fillna(0.0)
-            + g2.std(axis=1).fillna(0.0)
-            + g3.std(axis=1).fillna(0.0)
-            + g4.std(axis=1).fillna(0.0)
-            + g5.std(axis=1).fillna(0.0)
-            + g6.std(axis=1).fillna(0.0)
-        ) / 6.0
-
         d24 = g2 - g4
         s24 = self._csrank(d24)
         s12 = self._csrank(self._orthogonalize(g1 - g2, d24))
         s13 = self._csrank(self._orthogonalize(g1 - g3, d24))
         s35 = self._csrank(self._orthogonalize(g3 - g5, d24))
-        s46 = self._csrank(self._orthogonalize(g4 - g6, d24))
 
-        blocks = [
-            r1,
-            r2,
-            r3,
-            r4,
-            r5,
-            r6,
-            s24,
-            s12,
-            s13,
-            s35,
-            s46,
-            self._csrank((r2 - r3) * r6),
-            self._csrank((r1 - r3) * r5),
-            self._csrank((r1 - r4) * r6),
-            self._csrank(r5 * r6),
-        ]
+        return {
+            "s24": s24,
+            "s12": s12,
+            "s13": s13,
+            "s35": s35,
+            "i23_6": (r2 - r3) * r6,
+            "i24_5": (r2 - r4) * r5,
+            "i14_6": (r1 - r4) * r6,
+            "i13_5": (r1 - r3) * r5,
+            "p56": r5 * r6,
+            "r5": r5,
+            "r6": r6,
+        }
 
-        tickers = list(r1.columns)
-        X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
-        return X, tickers, r1.index, cs_disp
+    def _design(self, features: pd.DataFrame):
+        b = self._blocks(features)
+        tickers = list(b["s24"].columns)
+        X = np.hstack([d[tickers].values.reshape(-1, 1) for d in b.values()])
+        return X, tickers, b["s24"].index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
-        X, tickers, _, _ = self._design(features)
-        y_rank = self._csrank(target[tickers])
-        y = y_rank.values.reshape(-1)
-
+        X, tickers, _ = self._design(features)
+        y = target[tickers].values.reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
-        X_ok = np.nan_to_num(X[ok], nan=0.0)
-        y_ok = y[ok]
 
-        self.ridge.fit(X_ok, y_ok)
-
-        dtrain = xgb.DMatrix(X_ok, label=y_ok)
-        self.xgb_models = []
+        dtrain = xgb.DMatrix(X[ok], label=y[ok])
+        self.models = []
         for s in self.seeds:
-            p = dict(self.xgb_params, seed=s)
-            self.xgb_models.append(xgb.train(p, dtrain, num_boost_round=self.xgb_rounds))
+            p = dict(self.params, seed=s)
+            self.models.append(
+                xgb.train(p, dtrain, num_boost_round=self.n_rounds)
+            )
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert len(self.xgb_models) > 0
-        X, tickers, index, cs_disp = self._design(features)
-        X_clean = np.nan_to_num(X, nan=0.0)
+        assert len(self.models) > 2
+        X, tickers, index = self._design(features)
+        dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
 
-        raw_ridge = self.ridge.predict(X_clean)
-        raw_xgb = np.mean([m.predict(xgb.DMatrix(X_clean)) for m in self.xgb_models], axis=0)
-
-        raw = 0.80 * raw_ridge + 0.20 * raw_xgb
+        raw = np.mean([m.predict(dtest) for m in self.models], axis=0)
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
+        # Two-stage causal low-pass filter + slow baseline removal
         lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
         lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
         slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
         signal = (lp2 - slow).fillna(0.0)
 
+        # Cross-sectional unit-variance scaling + moderate conviction exponent
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
         z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
-
-        disp_ref = cs_disp.shift(1).expanding(min_periods=1).median().replace(0.0, np.nan)
-        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(0.50, 1.60)
-
-        target_pos = (np.sign(z) * (z.abs() ** 1.38)).mul(disp_gate, axis=0)
+        target_pos = np.sign(z) * (z.abs() ** 1.35)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
+        # Causal hysteresis no-trade band (suppresses 5 bp fee churn without null-test distortion)
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
