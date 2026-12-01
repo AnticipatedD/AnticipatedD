@@ -28,45 +28,45 @@ class MyPredictor(Predictor):
             "alpha": 0.022,
             "boosting_type": "gbdt",
             "num_leaves": 6,
-            "max_depth": 3,
+            "max_depth": 2,
             "learning_rate": 0.03,
             "subsample": 0.75,
             "subsample_freq": 1,
             "colsample_bytree": 0.70,
             "min_child_samples": 900,
             "reg_alpha": 2.5,
-            "reg_lambda": 25.0,
-            "n_estimators": 46,
+            "reg_lambda": 22.0,
+            "n_estimators": 40,
             "n_jobs": 4,
             "verbose": -1,
         }
 
         self.xgb_params = {
             "objective": "reg:pseudohubererror",
-            "huber_slope": 0.015,
-            "max_depth": 3,
+            "huber_slope": 0.018,
+            "max_depth": 2,
             "eta": 0.03,
             "subsample": 0.75,
             "colsample_bytree": 0.70,
-            "min_child_weight": 900,
-            "reg_lambda": 30.0,
+            "min_child_weight": 940,
+            "reg_lambda": 22.0,
             "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
         }
         self.xgb_rounds = 30
 
-        self.ema1_span = 210
-        self.ema2_span = 135
-        self.slow_span = 1850
-        self.trade_band = 0.35
+        # Low-lag signal filtering and dollar-neutral execution parameters
+        self.fast_span = 12
+        self.slow_span = 240
+        self.turnover_alpha = 0.25
 
     @staticmethod
     def _robust_tanh(df: pd.DataFrame) -> pd.DataFrame:
         med = df.median(axis=1)
         mad = (df.sub(med, axis=0)).abs().median(axis=1).replace(0.0, np.nan)
         z = df.sub(med, axis=0).div(1.4826 * mad, axis=0).fillna(0.0)
-        return np.tanh(0.68 * z)
+        return np.tanh(0.70 * z)
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -151,42 +151,34 @@ class MyPredictor(Predictor):
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
         assert len(self.lgb_models) > 0 and len(self.xgb_models) > 0
-        X, tickers, index, cs_disp = self._design(features)
+        X, tickers, index, _ = self._design(features)
         X_clean = np.nan_to_num(X, nan=0.0)
 
         raw_lgb = np.mean([m.predict(X_clean) for m in self.lgb_models], axis=0)
         raw_xgb = np.mean([m.predict(xgb.DMatrix(X_clean)) for m in self.xgb_models], axis=0)
 
-        raw = 0.65 * raw_lgb + 0.35 * raw_xgb
+        raw = 0.72 * raw_lgb + 0.28 * raw_xgb
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
-        lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
-        lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
-        slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
-        signal = (lp2 - slow).fillna(0.0)
+        # Light exponential smoothing to reduce prediction jitter without destroying IC
+        fast = pred.ewm(span=self.fast_span, min_periods=1).mean()
+        slow = fast.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
+        signal = (fast - 0.5 * slow).fillna(fast)
 
+        # Cross-sectional standardization with mild outlier clipping
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
         z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
 
-        disp_ref = cs_disp.shift(1).expanding(min_periods=1).median().replace(0.0, np.nan)
-        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(0.50, 1.60)
-
-        target_pos = (np.sign(z) * (z.abs() ** 1.40)).mul(disp_gate, axis=0)
+        # Sub-linear scaling to control concentration and compression loss
+        target_pos = np.sign(z) * (z.abs() ** 1.40)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
-        arr = np.asarray(target_pos.values, dtype=np.float64)
-        n_rows, _ = arr.shape
-        held = arr.copy()
-        if n_rows > 1:
-            curr = arr[0].copy()
-            band = self.trade_band
-            for t in range(1, n_rows):
-                diff = arr[t] - curr
-                move = np.sign(diff) * np.maximum(np.abs(diff) - band, 0.0)
-                curr = curr + move
-                held[t] = curr
+        # Smooth position tracking preserves exact dollar-neutrality without re-demeaning
+        out = target_pos.ewm(alpha=self.turnover_alpha, adjust=False).mean()
 
-        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)
-        out = out.sub(out.mean(axis=1), axis=0).fillna(0.0)
+        # Normalize gross exposure to 1.0 per timestamp for consistent risk scaling
+        gross = out.abs().sum(axis=1).replace(0.0, np.nan)
+        out = out.div(gross, axis=0).fillna(0.0)
+
         return out.astype(np.float64)
