@@ -52,22 +52,38 @@ class MyPredictor(Predictor):
         return target_df.sub(basis_df.mul(beta, axis=0), axis=0)
 
     def _design(self, features: pd.DataFrame):
-        g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
-        r = {i: self._csrank(g[i]) for i in range(1, 7)}
-        d24 = g[2] - g[4]
+        g1 = features["Feature.1"]
+        g2 = features["Feature.2"]
+        g3 = features["Feature.3"]
+        g4 = features["Feature.4"]
+        g5 = features["Feature.5"]
+        g6 = features["Feature.6"]
+
+        r1 = self._csrank(g1)
+        r2 = self._csrank(g2)
+        r3 = self._csrank(g3)
+        r4 = self._csrank(g4)
+        r5 = self._csrank(g5)
+        r6 = self._csrank(g6)
+
+        d24 = g2 - g4
         s24 = self._csrank(d24)
+        s12 = self._csrank(self._orthogonalize(g1 - g2, d24))
+        s13 = self._csrank(self._orthogonalize(g1 - g3, d24))
+        s35 = self._csrank(self._orthogonalize(g3 - g5, d24))
+
         blocks = [
             s24,
-            self._csrank(self._orthogonalize(g[1] - g[2], d24)),
-            self._csrank(self._orthogonalize(g[1] - g[3], d24)),
-            self._csrank(self._orthogonalize(g[3] - g[5], d24)),
-            (r[2] - r[3]) * r[6],
-            (r[2] - r[4]) * r[5],
-            (r[1] - r[4]) * r[6],
-            (r[1] - r[3]) * r[5],
-            r[5] * r[6],
-            r[5],
-            r[6],
+            s12,
+            s13,
+            s35,
+            (r2 - r3) * r6,
+            (r2 - r4) * r5,
+            (r1 - r4) * r6,
+            (r1 - r3) * r5,
+            r5 * r6,
+            r5,
+            r6,
         ]
         tickers = list(s24.columns)
         X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
@@ -99,10 +115,11 @@ class MyPredictor(Predictor):
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
+        n_rows = arr.shape[0]
         held = arr.copy()
-        if arr.shape[0] > 1:
+        if n_rows > 1:
             curr = arr[0].copy()
-            for t in range(1, arr.shape[0]):
+            for t in range(1, n_rows):
                 diff = arr[t] - curr
                 curr = curr + np.sign(diff) * np.maximum(np.abs(diff) - self.trade_band, 0.0)
                 held[t] = curr
