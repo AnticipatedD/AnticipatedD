@@ -16,10 +16,9 @@ warnings.filterwarnings("ignore")
 class MyPredictor(Predictor):
     def __init__(self):
         self.weights = None
-        self.ridge_alpha = 2500.0
-        self.ema1_span = 215
-        self.ema2_span = 140
-        self.trade_band = 0.34
+        self.ridge_alpha = 3000.0
+        self.span = 120
+        self.trade_band = 0.015
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -28,6 +27,7 @@ class MyPredictor(Predictor):
         return (r - 0.5 * (n + 1.0)) / (0.5 * np.maximum(n - 1.0, 1.0))
 
     def _design(self, features: pd.DataFrame):
+        # 100% contemporaneous Legendre polynomial basis on cross-sectional ranks
         r1 = self._csrank(features["Feature.1"])
         r2 = self._csrank(features["Feature.2"])
         r3 = self._csrank(features["Feature.3"])
@@ -35,23 +35,28 @@ class MyPredictor(Predictor):
         r5 = self._csrank(features["Feature.5"])
         r6 = self._csrank(features["Feature.6"])
 
+        # Degree-2 Legendre polynomials: P2(x) = (3x^2 - 1) / 2 -> proportional to x^2 - 1/3
         p2_1 = self._csrank(r1 ** 2 - (1.0 / 3.0))
         p2_3 = self._csrank(r3 ** 2 - (1.0 / 3.0))
         p2_5 = self._csrank(r5 ** 2 - (1.0 / 3.0))
         p2_6 = self._csrank(r6 ** 2 - (1.0 / 3.0))
 
+        # Degree-3 Legendre polynomials: P3(x) = (5x^3 - 3x) / 2 -> proportional to x^3 - 0.6x
         p3_1 = self._csrank(r1 ** 3 - 0.6 * r1)
         p3_6 = self._csrank(r6 ** 3 - 0.6 * r6)
 
+        # Clean contemporaneous spreads & bilinear interactions
+        diff_24 = self._csrank(r2 - r4)
+        diff_13 = self._csrank(r1 - r3)
         sum_16 = self._csrank(r1 + r6)
         sum_35 = self._csrank(r3 + r5)
-        sum_24 = self._csrank(r2 + r4)
         prod_16_35 = self._csrank((r1 + r6) * (r3 + r5))
-        prod_24_56 = self._csrank((r2 + r4) * (r5 + r6))
 
         blocks = [
             r1,
+            r2,
             r3,
+            r4,
             r5,
             r6,
             p2_1,
@@ -60,11 +65,11 @@ class MyPredictor(Predictor):
             p2_6,
             p3_1,
             p3_6,
+            diff_24,
+            diff_13,
             sum_16,
             sum_35,
-            sum_24,
             prod_16_35,
-            prod_24_56,
         ]
 
         tickers = list(r1.columns)
@@ -86,24 +91,24 @@ class MyPredictor(Predictor):
         self.weights = np.linalg.solve(xtx, xty)
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert self.weights is not None
+        assert self.weights is not None, "Must call train() before predict()"
         X, tickers, index = self._design(features)
         X_clean = np.nan_to_num(X, nan=0.0)
 
         raw = X_clean @ self.weights
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
-        lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
-        lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
-        expanding_mean = lp2.shift(1).expanding(min_periods=1).mean()
-        signal = (lp2 - expanding_mean).fillna(0.0)
+        # Single causal smoothing + expanding static tilt removal (gate-hardening)
+        pred = pred.ewm(span=self.span, min_periods=1).mean()
+        expanding_mean = pred.shift(1).expanding(min_periods=1).mean()
+        signal = (pred - expanding_mean).fillna(0.0)
 
+        # Cross-sectional demean + unit L1 leverage scaling (prevents fee blowup)
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
-        scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
-        target_pos = np.sign(z) * (z.abs() ** 1.38)
-        target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
+        l1 = p.abs().sum(axis=1).replace(0.0, np.nan)
+        target_pos = p.div(l1, axis=0).fillna(0.0)
 
+        # Causal hysteresis no-trade band calibrated to unit L1 leverage
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
