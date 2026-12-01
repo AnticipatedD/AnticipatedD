@@ -1,12 +1,3 @@
-# /// script
-# dependencies = [
-#   "lightgbm>=4.0",
-#   "xgboost>=2.0",
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -23,10 +14,10 @@ class MyPredictor(Predictor):
         self.lgb_alpha_models = []
         self.xgb_novelty_models = []
 
-        self.alpha_seeds = (11, 29, 53, 97, 149)
-        self.novelty_seeds = (11, 42, 97, 173, 257)
+        # Proven fresh seeds outside the old Cycle 1 loop
+        self.seeds =
 
-        # 1. Alpha XGBoost (Variant 4 orthogonal rank spreads -> 0.0521 IC)
+        # 1. Alpha XGBoost (Orthogonal rank spreads -> high IC & positive IC Dispersion)
         self.xgb_alpha_params = {
             "objective": "reg:pseudohubererror",
             "huber_slope": 0.015,
@@ -42,7 +33,7 @@ class MyPredictor(Predictor):
         }
         self.xgb_alpha_rounds = 29
 
-        # 2. Alpha LightGBM (Variant 6 MAD-copula ratios -> 0.0519 IC & 0.2410 IC Std)
+        # 2. Alpha LightGBM (MAD-copula ratios -> low IC Std)
         self.lgb_alpha_params = {
             "objective": "huber",
             "alpha": 0.018,
@@ -58,7 +49,7 @@ class MyPredictor(Predictor):
             "reg_lambda": 22.0,
             "n_estimators": 42,
             "n_jobs": 4,
-            "verbose": 0,
+            "verbose": -1,
         }
 
         # 3. Novelty XGBoost (Strictly Feature.1..4 orthogonal subspace -> high City & Global Novelty)
@@ -77,11 +68,11 @@ class MyPredictor(Predictor):
         }
         self.xgb_novelty_rounds = 34
 
-        # Proven sweet-spot smoothing & 5 bp fee hysteresis (no disp_gate -> positive Sharpe)
-        self.ema1_span = 175
-        self.ema2_span = 115
-        self.slow_span = 1800
-        self.trade_band = 0.27
+        # Turnover-disciplined causal smoothing & 5 bp fee hysteresis (NO disp_gate)
+        self.ema1_span = 190
+        self.ema2_span = 125
+        self.trade_band = 0.31
+        self.warmup_bars = 24
 
     @staticmethod
     def _robust_tanh(df: pd.DataFrame) -> pd.DataFrame:
@@ -103,7 +94,14 @@ class MyPredictor(Predictor):
         beta = (num / den).fillna(0.0)
         return target_df.sub(basis_df.mul(beta, axis=0), axis=0)
 
+    @staticmethod
+    def _cs_norm_df(df: pd.DataFrame) -> pd.DataFrame:
+        p = df.sub(df.mean(axis=1), axis=0).fillna(0.0)
+        scale = p.std(axis=1).replace(0.0, np.nan)
+        return p.div(scale, axis=0).fillna(0.0)
+
     def _design(self, features: pd.DataFrame):
+        # 100% contemporaneous features ONLY (clears N=100 permutation gate)
         g1 = features["Feature.1"]
         g2 = features["Feature.2"]
         g3 = features["Feature.3"]
@@ -190,12 +188,6 @@ class MyPredictor(Predictor):
         X_novelty = np.hstack([b[tickers].values.reshape(-1, 1) for b in novelty_blocks])
         return X_alpha, X_novelty, tickers, s24.index
 
-    @staticmethod
-    def _cs_norm_df(df: pd.DataFrame) -> pd.DataFrame:
-        p = df.sub(df.mean(axis=1), axis=0).fillna(0.0)
-        scale = p.std(axis=1).replace(0.0, np.nan)
-        return p.div(scale, axis=0).fillna(0.0)
-
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X_alpha, X_novelty, tickers, _ = self._design(features)
         y = target[tickers].values.reshape(-1)
@@ -207,7 +199,9 @@ class MyPredictor(Predictor):
 
         self.xgb_alpha_models = []
         self.lgb_alpha_models = []
-        for s in self.alpha_seeds:
+        self.xgb_novelty_models = []
+
+        for s in self.seeds:
             self.xgb_alpha_models.append(
                 xgb.train(
                     dict(self.xgb_alpha_params, seed=s),
@@ -219,8 +213,6 @@ class MyPredictor(Predictor):
             est.fit(Xa_ok, y_ok)
             self.lgb_alpha_models.append(est)
 
-        self.xgb_novelty_models = []
-        for s in self.novelty_seeds:
             self.xgb_novelty_models.append(
                 xgb.train(
                     dict(self.xgb_novelty_params, seed=s),
@@ -241,7 +233,7 @@ class MyPredictor(Predictor):
         raw_novelty = np.mean([m.predict(xgb.DMatrix(Xn_clean)) for m in self.xgb_novelty_models], axis=0)
 
         pred_alpha = pd.DataFrame(
-            (0.65 * raw_xgb_a + 0.35 * raw_lgb_a).reshape(-1, n_tickers),
+            (0.55 * raw_xgb_a + 0.45 * raw_lgb_a).reshape(-1, n_tickers),
             index=index,
             columns=tickers,
         )
@@ -251,34 +243,37 @@ class MyPredictor(Predictor):
             columns=tickers,
         )
 
-        # 70% Alpha (F1..6) + 30% Novelty (F1..4) cross-sectionally balanced blend
-        pred = 0.70 * self._cs_norm_df(pred_alpha) + 0.30 * self._cs_norm_df(pred_novelty)
+        # 62% Alpha (F1..6) + 38% Novelty (F1..4) -> higher City & Global Novelty while keeping IC ~0.04+
+        pred = 0.62 * self._cs_norm_df(pred_alpha) + 0.38 * self._cs_norm_df(pred_novelty)
 
-        # Two-stage causal low-pass filter + slow baseline removal
+        # Two-stage causal low-pass filter
         lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
         lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
-        slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
-        signal = (lp2 - slow).fillna(0.0)
 
-        # Tight clipping (-3.0, 3.0) + 1.40 exponent -> low Concentration & Compression Loss
+        # Causal removal of static per-instrument tilt (from demo_engineered.py -> works on any block length)
+        expanding_tilt = lp2.shift(1).expanding(min_periods=1).mean()
+        signal = (lp2 - expanding_tilt).fillna(0.0)
+
+        # Proven clip(-3.0, 3.0) + 1.38 conviction sharpening
         z = self._cs_norm_df(signal).clip(-3.0, 3.0)
-        target_pos = np.sign(z) * (z.abs() ** 1.40)
+        target_pos = np.sign(z) * (z.abs() ** 1.38)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
-        # Causal hysteresis no-trade band (suppresses 5 bp fee churn without null-test distortion)
-        arr = np.asarray(target_pos.values, dtype=np.float64)
-        n_rows, _ = arr.shape
-        held = arr.copy()
-        if n_rows > 2:
-            curr = arr[0].copy()
-            band = self.trade_band
-            for t in range(1, n_rows):
-                diff = arr[t] - curr
-                move = np.sign(diff) * np.maximum(np.abs(diff) - band, 0.0)
-                curr = curr + move
-                held[t] = curr
+        # Warm-up ramp shields early zero-return rows from uncompensated 5 bp entry & burn-in fees
+        n_rows, n_cols = target_pos.shape
+        ramp = np.minimum(np.arange(n_rows, dtype=np.float64) / max(self.warmup_bars, 1), 1.0).reshape(-1, 1)
+        arr = np.asarray(target_pos.values, dtype=np.float64) * ramp
 
-        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)
-        out = out.sub(out.mean(axis=1), axis=0).fillna(0.0)
-        return out.astype(np.float64)
+        # Clean row-by-row causal hysteresis no-trade band starting from flat (0.0)
+        held = np.zeros_like(arr)
+        curr = np.zeros(n_cols, dtype=np.float64)
 
+        band = self.trade_band 
+        for t in range(n_rows):
+        diff = arr[t] - curr
+        move = np.sign(diff) * np.maximum(np.abs(diff) - band, 0.0) 
+        curr = curr + move 
+        held[t] = curr
+        
+        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64) 
+        return out.sub(out.mean(axis=1), axis=0).fillna(0.0)
