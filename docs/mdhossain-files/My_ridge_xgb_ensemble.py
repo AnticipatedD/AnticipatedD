@@ -21,16 +21,16 @@ class MyPredictor(Predictor):
     def __init__(self):
         self.ridge = Ridge(alpha=180.0, fit_intercept=False)
         self.xgb_models = []
-        self.seeds = (11, 42, 97, 173)
+        self.seeds = (11, 53, 97, 173)
         self.xgb_params = {
             "objective": "reg:pseudohubererror",
-            "huber_slope": 0.02,
+            "huber_slope": 0.12,
             "max_depth": 2,
-            "eta": 0.03,
-            "subsample": 0.80,
-            "colsample_bytree": 0.75,
-            "min_child_weight": 920,
-            "reg_lambda": 25.0,
+            "eta": 0.04,
+            "subsample": 0.08,
+            "colsample_bytree": 0.08,
+            "min_child_weight": 1000,
+            "reg_lambda": 5.0,
             "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
@@ -39,7 +39,7 @@ class MyPredictor(Predictor):
         self.ema1_span = 195
         self.ema2_span = 130
         self.slow_span = 1800
-        self.trade_band = 0.34
+        self.trade_band = 0.32
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
