@@ -1,3 +1,11 @@
+# /// script
+# dependencies = [
+#   "scikit-learn>=1.3",
+#   "numpy",
+#   "pandas",
+# ]
+# ///
+
 import warnings
 import numpy as np
 import pandas as pd
@@ -57,38 +65,54 @@ class MyPredictor(Predictor):
 
     def _design(self, features: pd.DataFrame):
         # 100% CONTEMPORANEOUS features ONLY (zero rolling windows -> clears permutation gate)
-        g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
-        t = {i: self._robust_tanh(g[i]) for i in range(1, 7)}
-        r = {i: self._cs_rank(g[i]) for i in range(1, 7)}
+        g1 = features["Feature.1"]
+        g2 = features["Feature.2"]
+        g3 = features["Feature.3"]
+        g4 = features["Feature.4"]
+        g5 = features["Feature.5"]
+        g6 = features["Feature.6"]
 
-        # Orthogonalize ONLY against the two old XGBoost tree cities (g2-g4 and g3-g5)
-        # Keeps real linear IC alive while forcing City Novelty > 60 deg
-        crowded_cities = [t - t, t - t]
+        t1 = self._robust_tanh(g1)
+        t2 = self._robust_tanh(g2)
+        t3 = self._robust_tanh(g3)
+        t4 = self._robust_tanh(g4)
+        t5 = self._robust_tanh(g5)
+        t6 = self._robust_tanh(g6)
 
-        disp = (t.abs() + t.abs() + t.abs() + t.abs()) / 4.0
+        r1 = self._cs_rank(g1)
+        r2 = self._cs_rank(g2)
+        r3 = self._cs_rank(g3)
+        r4 = self._cs_rank(g4)
+        r5 = self._cs_rank(g5)
+        r6 = self._cs_rank(g6)
+
+        # Orthogonalize ONLY against the two crowded XGBoost tree cities (t2-t4 and t3-t5)
+        crowded_cities = [t2 - t4, t3 - t5]
+
+        disp = (t1.abs() + t2.abs() + t3.abs() + t4.abs()) / 4.0
 
         raw_blocks = [
             # Orthogonalized primary directions in F1, F5, F6
-            self._orthogonalize_subspace(t - t, crowded_cities),
-            self._orthogonalize_subspace(t + t - 2.0 * t, crowded_cities),
-            self._orthogonalize_subspace((t - t) / (0.45 + disp), crowded_cities),
+            self._orthogonalize_subspace(t6 - t5, crowded_cities),
+            self._orthogonalize_subspace(t5 + t6 - 2.0 * t1, crowded_cities),
+            self._orthogonalize_subspace((t6 - t1) / (0.45 + disp), crowded_cities),
             # Nonlinear cross-feature regime interactions
-            t * t - t * t,
-            t * t - t * t,
-            np.sign(t - t) * np.sqrt((t - t).abs() * r.abs()),
-            np.sign(t - t) * np.sqrt((t - t).abs() * r.abs()),
+            t5 * t6 - t1 * t2,
+            t1 * t6 - t3 * t4,
+            np.sign(t6 - t5) * np.sqrt((t6 - t5).abs() * r1.abs()),
+            np.sign(t1 - t3) * np.sqrt((t1 - t3).abs() * r6.abs()),
             # Legendre rank curvature terms (P2 = r^2 - 1/3, P3 = r^3 - 0.6*r)
-            r ** 2 - (1.0 / 3.0),
-            r ** 2 - (1.0 / 3.0),
-            r ** 3 - 0.6 * r,
-            r ** 3 - 0.6 * r,
-            (r + r) * (r + r),
+            r5 ** 2 - (1.0 / 3.0),
+            r6 ** 2 - (1.0 / 3.0),
+            r5 ** 3 - 0.6 * r5,
+            r6 ** 3 - 0.6 * r6,
+            (r1 + r5) * (r2 + r6),
         ]
 
         blocks = [self._cs_rank(blk) for blk in raw_blocks]
-        tickers = list(blocks.columns)
+        tickers = list(blocks[0].columns)
         X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
-        return X, tickers, blocks.index, crowded_cities
+        return X, tickers, blocks[0].index, crowded_cities
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, tickers, _, _ = self._design(features)
@@ -135,7 +159,7 @@ class MyPredictor(Predictor):
         slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
         signal = (lp2 - slow).fillna(0.0)
 
-        # Project residual away from old g2-g4 / g3-g5 cities so novelty stays > 60 deg
+        # Project residual away from old t2-t4 / t3-t5 cities so novelty stays > 60 deg
         signal = self._orthogonalize_subspace(signal, crowded_cities).fillna(0.0)
 
         # Proven cross-sectional unit-variance scaling + convex conviction exponent (1.40)
@@ -149,7 +173,7 @@ class MyPredictor(Predictor):
         arr = np.asarray(target_pos.values, dtype=np.float64)
         held = arr.copy()
         if n_rows > 1:
-            curr = arr.copy()
+            curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
                 diff = arr[t] - curr
