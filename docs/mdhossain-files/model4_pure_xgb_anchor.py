@@ -1,10 +1,3 @@
-# /// script
-# dependencies = [
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -17,9 +10,8 @@ class MyPredictor(Predictor):
     def __init__(self):
         self.weights = None
         self.ridge_alpha = 2500.0
-        self.ema1_span = 215
-        self.ema2_span = 140
-        self.trade_band = 0.34
+        self.span = 120
+        self.trade_band = 0.015
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -51,7 +43,9 @@ class MyPredictor(Predictor):
 
         blocks = [
             r1,
+            r2,
             r3,
+            r4,
             r5,
             r6,
             p2_1,
@@ -86,24 +80,24 @@ class MyPredictor(Predictor):
         self.weights = np.linalg.solve(xtx, xty)
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert self.weights is not None
+        assert self.weights is not None, "Must call train() before predict()"
         X, tickers, index = self._design(features)
         X_clean = np.nan_to_num(X, nan=0.0)
 
         raw = X_clean @ self.weights
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
-        lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
-        lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
-        expanding_mean = lp2.shift(1).expanding(min_periods=1).mean()
-        signal = (lp2 - expanding_mean).fillna(0.0)
+        # Single causal smoothing + causal expanding tilt removal
+        pred = pred.ewm(span=self.span, min_periods=1).mean()
+        expanding_mean = pred.shift(1).expanding(min_periods=1).mean()
+        signal = (pred - expanding_mean).fillna(0.0)
 
+        # Cross-sectional demean + unit L1 leverage scaling
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
-        scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
-        target_pos = np.sign(z) * (z.abs() ** 1.38)
-        target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
+        l1 = p.abs().sum(axis=1).replace(0.0, np.nan)
+        target_pos = p.div(l1, axis=0).fillna(0.0)
 
+        # Causal hysteresis no-trade band calibrated to unit L1 leverage
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
