@@ -17,15 +17,15 @@ warnings.filterwarnings("ignore")
 
 class MyPredictor(Predictor):
     def __init__(self):
-        self.model = Ridge(alpha=150.0, fit_intercept=False)
-        self.ema1_span = 195
-        self.ema2_span = 130
-        self.slow_span = 1800
-        self.trade_band = 0.34
+        self.model = Ridge(alpha=2500.0, fit_intercept=False)
+        self.span = 120
+        self.trade_band = 0.015
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
-        return (df.rank(axis=1, pct=True, method="average") - 0.5).fillna(0.0)
+        r = df.rank(axis=1, method="average")
+        n = df.notna().sum(axis=1).values.reshape(-1, 1)
+        return (r - 0.5 * (n + 1.0)) / (0.5 * np.maximum(n - 1.0, 1.0))
 
     @staticmethod
     def _orthogonalize(target_df: pd.DataFrame, basis_df: pd.DataFrame) -> pd.DataFrame:
@@ -48,15 +48,6 @@ class MyPredictor(Predictor):
         r4 = self._csrank(g4)
         r5 = self._csrank(g5)
         r6 = self._csrank(g6)
-
-        cs_disp = (
-            g1.std(axis=1).fillna(0.0)
-            + g2.std(axis=1).fillna(0.0)
-            + g3.std(axis=1).fillna(0.0)
-            + g4.std(axis=1).fillna(0.0)
-            + g5.std(axis=1).fillna(0.0)
-            + g6.std(axis=1).fillna(0.0)
-        ) / 6.0
 
         d24 = g2 - g4
         s24 = self._csrank(d24)
@@ -85,36 +76,32 @@ class MyPredictor(Predictor):
 
         tickers = list(r1.columns)
         X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
-        return X, tickers, r1.index, cs_disp
+        return X, tickers, r1.index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
-        X, tickers, _, _ = self._design(features)
+        X, tickers, _ = self._design(features)
         y_rank = self._csrank(target[tickers])
         y = y_rank.values.reshape(-1)
 
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
-        self.model.fit(np.nan_to_num(X[ok], nan=0.0), y[ok])
+        self.model.fit(X[ok], y[ok])
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        X, tickers, index, cs_disp = self._design(features)
+        X, tickers, index = self._design(features)
         raw = self.model.predict(np.nan_to_num(X, nan=0.0))
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
-        lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
-        lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
-        slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
-        signal = (lp2 - slow).fillna(0.0)
+        # Single causal EWM + expanding static per-instrument tilt removal
+        pred = pred.ewm(span=self.span, min_periods=1).mean()
+        expanding_mean = pred.shift(1).expanding(min_periods=1).mean()
+        signal = (pred - expanding_mean).fillna(0.0)
 
+        # Cross-sectional demean + unit L1 leverage scaling
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
-        scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
+        l1 = p.abs().sum(axis=1).replace(0.0, np.nan)
+        target_pos = p.div(l1, axis=0).fillna(0.0)
 
-        disp_ref = cs_disp.shift(1).expanding(min_periods=1).median().replace(0.0, np.nan)
-        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(0.50, 1.60)
-
-        target_pos = (np.sign(z) * (z.abs() ** 1.38)).mul(disp_gate, axis=0)
-        target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
-
+        # Causal hysteresis no-trade band calibrated to unit L1 leverage
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
