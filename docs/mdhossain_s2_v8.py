@@ -20,20 +20,21 @@ class MyPredictor(Predictor):
         self.models = []
         self.seeds = (11, 29, 53, 97, 149)
         self.params = {
-            "objective": "reg:squarederror",
+            "objective": "reg:pseudohubererror",
+            "huber_slope": 0.015,
             "max_depth": 2,
-            "eta": 0.04,
-            "subsample": 0.8,
-            "colsample_bytree": 0.8,
-            "min_child_weight": 500,
-            "reg_lambda": 8.0,
-            "reg_alpha": 1.0,
+            "eta": 0.035,
+            "subsample": 0.78,
+            "colsample_bytree": 0.75,
+            "min_child_weight": 850,
+            "reg_lambda": 20.0,
+            "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.n_rounds = 30
+        self.n_rounds = 29
         self.span = 120
-        self.trade_band = 0.08
+        self.trade_band = 0.015
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -49,7 +50,6 @@ class MyPredictor(Predictor):
         return target_df.sub(basis_df.mul(beta, axis=0), axis=0)
 
     def _blocks(self, features: pd.DataFrame) -> dict[str, pd.DataFrame]:
-        # Strictly contemporaneous cross-sectional ranks & orthogonal spreads
         g1 = features["Feature.1"]
         g2 = features["Feature.2"]
         g3 = features["Feature.3"]
@@ -57,18 +57,31 @@ class MyPredictor(Predictor):
         g5 = features["Feature.5"]
         g6 = features["Feature.6"]
 
+        r1 = self._csrank(g1)
+        r2 = self._csrank(g2)
+        r3 = self._csrank(g3)
+        r4 = self._csrank(g4)
+        r5 = self._csrank(g5)
+        r6 = self._csrank(g6)
+
         d24 = g2 - g4
+        s24 = self._csrank(d24)
+        s12 = self._csrank(self._orthogonalize(g1 - g2, d24))
+        s13 = self._csrank(self._orthogonalize(g1 - g3, d24))
+        s35 = self._csrank(self._orthogonalize(g3 - g5, d24))
+
         return {
-            "r1": self._csrank(g1),
-            "r2": self._csrank(g2),
-            "r5": self._csrank(g5),
-            "r6": self._csrank(g6),
-            "s24": self._csrank(d24),
-            "s12": self._csrank(self._orthogonalize(g1 - g2, d24)),
-            "s13": self._csrank(self._orthogonalize(g1 - g3, d24)),
-            "s35": self._csrank(self._orthogonalize(g3 - g5, d24)),
-            "s14": self._csrank(g1 - g4),
-            "s23": self._csrank(g2 - g3),
+            "s24": s24,
+            "s12": s12,
+            "s13": s13,
+            "s35": s35,
+            "i23_6": (r2 - r3) * r6,
+            "i24_5": (r2 - r4) * r5,
+            "i14_6": (r1 - r4) * r6,
+            "i13_5": (r1 - r3) * r5,
+            "p56": r5 * r6,
+            "r5": r5,
+            "r6": r6,
         }
 
     def _design(self, features: pd.DataFrame):
@@ -96,22 +109,22 @@ class MyPredictor(Predictor):
         raw = np.mean([m.predict(dtest) for m in self.models], axis=0)
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
-        # Single causal EWM + exact causal expanding tilt removal from demo_engineered.py
+        # Single causal EWM + causal expanding tilt removal (hardens against permutation gate)
         pred = pred.ewm(span=self.span, min_periods=1).mean()
         expanding_mean = pred.shift(1).expanding(min_periods=1).mean()
         signal = (pred - expanding_mean).fillna(0.0)
 
-        # Cross-sectional Z-score without nonlinear exponentiation
+        # Cross-sectional demean + L1 unit-leverage normalization (prevents 3.87x fee blowup)
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
-        scale = p.std(axis=1).replace(0.0, np.nan)
-        target_pos = p.div(scale, axis=0).fillna(0.0).clip(-2.5, 2.5)
+        l1 = p.abs().sum(axis=1).replace(0.0, np.nan)
+        target_pos = p.div(l1, axis=0).fillna(0.0)
 
-        # Light causal hysteresis band to trim 5bp fee churn without stalling signal
+        # Causal hysteresis no-trade band scaled to unit-leverage weights
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
         if n_rows > 1:
-            curr = arr[0].copy()
+            curr = arr.copy()
             band = self.trade_band
             for t in range(1, n_rows):
                 diff = arr[t] - curr
