@@ -70,37 +70,48 @@ class MyPredictor(Predictor):
         return p.div(p.std(axis=1).replace(0.0, np.nan), axis=0).fillna(0.0)
 
     def _design(self, features: pd.DataFrame):
-        g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
-        r = {i: self._csrank(g[i]) for i in range(1, 7)}
+        g1 = features["Feature.1"]
+        g2 = features["Feature.2"]
+        g3 = features["Feature.3"]
+        g4 = features["Feature.4"]
+        g5 = features["Feature.5"]
+        g6 = features["Feature.6"]
 
-        d24 = g[2] - g[4]
+        r1 = self._csrank(g1)
+        r2 = self._csrank(g2)
+        r3 = self._csrank(g3)
+        r4 = self._csrank(g4)
+        r5 = self._csrank(g5)
+        r6 = self._csrank(g6)
+
+        d24 = g2 - g4
         s24 = self._csrank(d24)
         alpha_blocks = [
             s24,
-            self._csrank(self._orthogonalize(g[1] - g[2], d24)),
-            self._csrank(self._orthogonalize(g[1] - g[3], d24)),
-            self._csrank(self._orthogonalize(g[3] - g[5], d24)),
-            (r[2] - r[3]) * r[6],
-            (r[2] - r[4]) * r[5],
-            (r[1] - r[4]) * r[6],
-            (r[1] - r[3]) * r[5],
-            r[5] * r[6],
-            r[5],
-            r[6],
+            self._csrank(self._orthogonalize(g1 - g2, d24)),
+            self._csrank(self._orthogonalize(g1 - g3, d24)),
+            self._csrank(self._orthogonalize(g3 - g5, d24)),
+            (r2 - r3) * r6,
+            (r2 - r4) * r5,
+            (r1 - r4) * r6,
+            (r1 - r3) * r5,
+            r5 * r6,
+            r5,
+            r6,
         ]
 
-        d21 = g[2] - g[1]
+        d21 = g2 - g1
         nov_blocks = [
             self._csrank(d21),
-            self._csrank(self._orthogonalize(g[3] - g[1], d21)),
-            self._csrank(self._orthogonalize(g[4] - g[1], d21)),
-            (r[2] - r[1]) * r[3],
-            (r[3] - r[1]) * r[4],
-            (r[4] - r[2]) * r[1],
-            r[2] * r[3],
-            r[1] * r[4],
-            r[1],
-            r[2],
+            self._csrank(self._orthogonalize(g3 - g1, d21)),
+            self._csrank(self._orthogonalize(g4 - g1, d21)),
+            (r2 - r1) * r3,
+            (r3 - r1) * r4,
+            (r4 - r2) * r1,
+            r2 * r3,
+            r1 * r4,
+            r1,
+            r2,
         ]
 
         tickers = list(s24.columns)
@@ -139,10 +150,11 @@ class MyPredictor(Predictor):
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
+        n_rows = arr.shape[0]
         held = arr.copy()
-        if arr.shape[0] > 1:
+        if n_rows > 1:
             curr = arr[0].copy()
-            for t in range(1, arr.shape[0]):
+            for t in range(1, n_rows):
                 diff = arr[t] - curr
                 curr = curr + np.sign(diff) * np.maximum(np.abs(diff) - self.trade_band, 0.0)
                 held[t] = curr
