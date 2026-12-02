@@ -23,11 +23,11 @@ class AmonRaS2V13Predictor(Predictor):
             "objective": "reg:pseudohubererror",
             "huber_slope": 0.015,
             "max_depth": 2,
-            "eta": 0.03,
+            "eta": 0.035,
             "subsample": 0.80,
             "colsample_bytree": 0.75,
             "min_child_weight": 900,
-            "reg_lambda": 25.0,
+            "reg_lambda": 22.0,
             "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
@@ -65,24 +65,17 @@ class AmonRaS2V13Predictor(Predictor):
         cols = [c for c in features.columns if name in str(c)]
         return features[cols]
 
-    def _blocks(self, features: pd.DataFrame) -> tuple[dict[str, pd.DataFrame], pd.Series]:
-        # Strictly Feature.1..4 orthogonal subspace from DanteVane_S2_V13 (60.79 deg City Novelty)
+    def _blocks(self, features: pd.DataFrame) -> dict[str, pd.DataFrame]:
+        # Strictly Feature.1..4 orthogonal subspace (60.79 deg City Novelty)
         g = {i: self._get_feat(features, f"Feature.{i}") for i in range(1, 5)}
         r = {i: self._csrank(g[i]) for i in range(1, 5)}
-
-        cs_disp = (
-            g[1].std(axis=1).fillna(0.0)
-            + g[2].std(axis=1).fillna(0.0)
-            + g[3].std(axis=1).fillna(0.0)
-            + g[4].std(axis=1).fillna(0.0)
-        ) / 4.0
 
         d10 = g[2] - g[1]
         s10 = self._csrank(d10)
         s20 = self._csrank(self._orthogonalize(g[3] - g[1], d10))
         s30 = self._csrank(self._orthogonalize(g[4] - g[1], d10))
 
-        blocks = {
+        return {
             "s10": s10,
             "s20": s20,
             "s30": s30,
@@ -94,16 +87,15 @@ class AmonRaS2V13Predictor(Predictor):
             "r0": r[1],
             "r1": r[2],
         }
-        return blocks, cs_disp
 
     def _design(self, features: pd.DataFrame):
-        b, cs_disp = self._blocks(features)
+        b = self._blocks(features)
         tickers = list(b["s10"].columns)
         X = np.hstack([d[tickers].values.reshape(-1, 1) for d in b.values()])
-        return X, tickers, b["s10"].index, cs_disp
+        return X, tickers, b["s10"].index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
-        X, tickers, _, _ = self._design(features)
+        X, tickers, _ = self._design(features)
         y = target[tickers].values.reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
 
@@ -115,7 +107,7 @@ class AmonRaS2V13Predictor(Predictor):
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
         assert len(self.models) > 0, "Must call train() before predict()"
-        X, tickers, index, cs_disp = self._design(features)
+        X, tickers, index = self._design(features)
         dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
 
         raw = np.mean([m.predict(dtest) for m in self.models], axis=0)
@@ -127,15 +119,12 @@ class AmonRaS2V13Predictor(Predictor):
         tilt = lp2.shift(1).ewm(span=self.tilt_span, min_periods=1).mean()
         signal = (lp2 - tilt).fillna(0.0)
 
-        # Cross-sectional standardization + causal dispersion gate
+        # Cross-sectional standardization + conviction scaling (no disp_gate turnover spikes)
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
         z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
 
-        disp_ref = cs_disp.shift(1).expanding(min_periods=1).median().replace(0.0, np.nan)
-        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(0.50, 1.65)
-
-        target_pos = (np.sign(z) * (z.abs() ** self.tail_power)).mul(disp_gate, axis=0)
+        target_pos = np.sign(z) * (z.abs() ** self.tail_power)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         # Causal hysteresis deadzone (eliminates 5 bps fee drag on minor noise)
