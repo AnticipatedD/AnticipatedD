@@ -252,7 +252,7 @@ class MyPredictor(Predictor):
         n_rows, _ = arr.shape
         held = arr.copy()
         if n_rows > 1:
-            curr = arr.copy()
+            curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
                 diff = arr[t] - curr
