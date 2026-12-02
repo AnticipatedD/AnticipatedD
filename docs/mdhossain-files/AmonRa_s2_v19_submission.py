@@ -15,7 +15,7 @@ from predictor import Predictor
 warnings.filterwarnings("ignore")
 
 
-class AmonRaS2V13Predictor(Predictor):
+class AmonRaS2V19Predictor(Predictor):
     def __init__(self):
         self.models = []
         self.seeds = (11, 42, 97, 173, 257)
