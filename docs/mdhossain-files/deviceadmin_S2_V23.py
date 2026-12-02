@@ -19,27 +19,24 @@ class MyPredictor(Predictor):
     def __init__(self):
         self.models = []
         self.seeds = (11, 42, 97, 173, 257)
-        # Raised eta from 0.01 -> 0.035 & rounds 24 -> 28 to extract real IC from Feature.1..4
         self.params = {
             "objective": "reg:pseudohubererror",
             "huber_slope": 0.015,
             "max_depth": 2,
-            "eta": 0.035,
-            "subsample": 0.78,
+            "eta": 0.014,
+            "subsample": 0.80,
             "colsample_bytree": 0.78,
-            "min_child_weight": 850,
-            "reg_lambda": 18.0,
-            "reg_alpha": 2.0,
+            "min_child_weight": 920,
+            "reg_lambda": 12.0,
+            "reg_alpha": 1.5,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.n_rounds = 28
-
-        # Multi-day causal filter + hysteresis band (zero disp_gate churn)
-        self.ema1_span = 220
-        self.ema2_span = 140
+        self.n_rounds = 24
+        self.ema1_span = 190
+        self.ema2_span = 130
         self.slow_span = 1800
-        self.trade_band = 0.30
+        self.trade_band = 0.32
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -55,7 +52,6 @@ class MyPredictor(Predictor):
         return target_df.sub(basis_df.mul(beta, axis=0), axis=0)
 
     def _design(self, features: pd.DataFrame):
-        # Strictly Feature.1..4 orthogonal subspace (preserves >50 deg City/Global Novelty)
         g1 = features["Feature.1"]
         g2 = features["Feature.2"]
         g3 = features["Feature.3"]
@@ -70,17 +66,14 @@ class MyPredictor(Predictor):
         s21 = self._csrank(d21)
         s31 = self._csrank(self._orthogonalize(g3 - g1, d21))
         s41 = self._csrank(self._orthogonalize(g4 - g1, d21))
-        s43 = self._csrank(self._orthogonalize(g4 - g3, d21))
 
         blocks = [
             s21,
             s31,
             s41,
-            s43,
             (r2 - r1) * r3,
             (r3 - r1) * r4,
             (r4 - r2) * r1,
-            (r3 - r2) * r4,
             r2 * r3,
             r1 * r4,
             r1,
@@ -103,7 +96,7 @@ class MyPredictor(Predictor):
         ]
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert len(self.models) > 2
+        assert len(self.models) > 0
         X, tickers, index = self._design(features)
         dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
 
@@ -117,16 +110,14 @@ class MyPredictor(Predictor):
 
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
-
-        # Clean unit-variance scaling without disp_gate turnover spikes
-        target_pos = np.sign(z) * (z.abs() ** 1.40)
+        z = p.div(scale, axis=0).fillna(0.0).clip(-2.5, 2.5)
+        target_pos = np.sign(z) * (z.abs() ** 1.35)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
-        if n_rows > 2:
+        if n_rows > 1:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
@@ -136,5 +127,4 @@ class MyPredictor(Predictor):
                 held[t] = curr
 
         out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)
-        out = out.sub(out.mean(axis=1), axis=0).fillna(0.0)
-        return out.astype(np.float64)
+        return out.sub(out.mean(axis=1), axis=0).fillna(0.0).astype(np.float64)
