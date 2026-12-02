@@ -36,7 +36,7 @@ class MyPredictor(Predictor):
         self.ema1_span = 175
         self.ema2_span = 115
         self.slow_span = 1800
-        self.trade_band = 0.22
+        self.trade_band = 0.28
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -70,21 +70,22 @@ class MyPredictor(Predictor):
         s24 = self._csrank(d24)
         s12 = self._csrank(self._orthogonalize(g1 - g2, d24))
         s13 = self._csrank(self._orthogonalize(g1 - g3, d24))
-        s35 = self._csrank(self._orthogonalize(g3 - g5, d24))
+        s35_orth = self._csrank(self._orthogonalize(g3 - g5, g6))
+        s46_orth = self._csrank(self._orthogonalize(g4 - g6, g5))
 
         blocks = [
             s24,
             s12,
             s13,
-            s35,
+            s35_orth,
+            s46_orth,
             (r2 - r3) * r6,
             (r2 - r4) * r5,
             (r1 - r4) * r6,
             (r1 - r3) * r5,
             r5 * r6,
-            r5,
-            r6,
         ]
+
         tickers = list(s24.columns)
         X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
         return X, tickers, s24.index
@@ -93,6 +94,7 @@ class MyPredictor(Predictor):
         X, tickers, _ = self._design(features)
         y = target[tickers].values.reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
+
         dtrain = xgb.DMatrix(X[ok], label=y[ok])
         self.models = [
             xgb.train(dict(self.params, seed=s), dtrain, num_boost_round=self.n_rounds)
@@ -100,8 +102,11 @@ class MyPredictor(Predictor):
         ]
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
+        assert len(self.models) > 0
         X, tickers, index = self._design(features)
-        raw = np.mean([m.predict(xgb.DMatrix(np.nan_to_num(X, nan=0.0))) for m in self.models], axis=0)
+        dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
+
+        raw = np.mean([m.predict(dtest) for m in self.models], axis=0)
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
         lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
@@ -111,18 +116,21 @@ class MyPredictor(Predictor):
 
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
-        target_pos = p.div(scale, axis=0).fillna(0.0).clip(-1.95, 1.95)
+        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
+        target_pos = np.sign(z) * (z.abs() ** 1.40)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
-        n_rows = arr.shape[0]
+        n_rows, _ = arr.shape
         held = arr.copy()
         if n_rows > 1:
             curr = arr[0].copy()
+            band = self.trade_band
             for t in range(1, n_rows):
                 diff = arr[t] - curr
-                curr = curr + np.sign(diff) * np.maximum(np.abs(diff) - self.trade_band, 0.0)
+                move = np.sign(diff) * np.maximum(np.abs(diff) - band, 0.0)
+                curr = curr + move
                 held[t] = curr
 
         out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)
-        return out.sub(out.mean(axis=1), axis=0).fillna(0.0)
+        return out.sub(out.mean(axis=1), axis=0).fillna(0.0).astype(np.float64)
