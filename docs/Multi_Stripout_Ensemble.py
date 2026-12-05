@@ -12,22 +12,22 @@ class MyPredictor(Predictor):
         self.seeds = (411, 1877, 3307)
         self.params = {
             "objective": "reg:pseudohubererror",
-            "huber_slope": 0.015,
-            "max_depth": 2,
-            "eta": 0.032,
-            "subsample": 0.78,
-            "colsample_bytree": 0.72,
-            "min_child_weight": 928,
-            "reg_lambda": 24.0,
+            "huber_slope": 0.025,
+            "max_depth": 4,
+            "eta": 0.035,
+            "subsample": 0.08,
+            "colsample_bytree": 0.08,
+            "min_child_weight": 918,
+            "reg_lambda": 22.0,
             "reg_alpha": 2.5,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.n_rounds = 28
+        self.n_rounds = 50
         self.ema1_span = 180
         self.ema2_span = 120
         self.slow_span = 1800
-        self.trade_band = 0.25
+        self.trade_band = 0.35
 
     @staticmethod
     def _demean(df: pd.DataFrame) -> pd.DataFrame:
@@ -98,9 +98,9 @@ class MyPredictor(Predictor):
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, tickers, _ = self._design(features)
         y_df = self._demean(target[tickers])
-        y = y_df.to_numpy(dtype=np.float64).reshape(-1)
+        y = y_df.to_numpy(dtype=np.float32).reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
-        if int(ok.sum()) < 50:
+        if int(ok.sum()) < 500:
             X_ok = np.nan_to_num(X, nan=0.0)
             y_ok = np.nan_to_num(y, nan=0.0)
         else:
@@ -130,15 +130,15 @@ class MyPredictor(Predictor):
         target_pos = np.sign(z) * (z.abs() ** 1.35)
         target_pos = self._demean(target_pos)
 
-        arr = np.asarray(target_pos.values, dtype=np.float64)
+        arr = np.asarray(target_pos.values, dtype=np.float32)
         n_rows = arr.shape[0]
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 0:
             curr = arr[0].copy()
             for t in range(1, n_rows):
                 diff = arr[t] - curr
                 curr = curr + np.sign(diff) * np.maximum(np.abs(diff) - self.trade_band, 0.0)
                 held[t] = curr
 
-        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)
+        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float32)
         return self._demean(out)
