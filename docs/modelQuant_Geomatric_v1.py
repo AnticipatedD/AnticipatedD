@@ -10,7 +10,7 @@ warnings.filterwarnings("ignore")
 class MyPredictor(Predictor):
     def __init__(self):
         self.models = []
-        self.seeds = (319, 887, 1741)
+        self.seeds = (523, 1289, 2657)
         self.params = {
             "objective": "reg:pseudohubererror",
             "huber_slope": 0.015,
@@ -25,10 +25,10 @@ class MyPredictor(Predictor):
             "nthread": 4,
         }
         self.n_rounds = 28
-        self.ema1_span = 96
-        self.ema2_span = 64
-        self.slow_span = 1200
-        self.trade_band = 0.22
+        self.ema1_span = 110
+        self.ema2_span = 75
+        self.slow_span = 1350
+        self.trade_band = 0.24
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -36,14 +36,6 @@ class MyPredictor(Predictor):
         n = df.notna().sum(axis=1).to_numpy(dtype=np.float64).reshape(-1, 1)
         denom = 0.5 * np.maximum(n - 1.0, 1.0)
         return ((r - 0.5 * (n + 1.0)) / denom).fillna(0.0)
-
-    @staticmethod
-    def _cs_tanh(df: pd.DataFrame) -> pd.DataFrame:
-        med = df.median(axis=1)
-        mad = df.sub(med, axis=0).abs().median(axis=1)
-        scale = (1.4826 * mad).replace(0.0, np.nan)
-        z = df.sub(med, axis=0).div(scale, axis=0).fillna(0.0).clip(-4.0, 4.0)
-        return np.tanh(z)
 
     @staticmethod
     def _orthogonalize(target_df: pd.DataFrame, basis_df: pd.DataFrame) -> pd.DataFrame:
@@ -57,7 +49,6 @@ class MyPredictor(Predictor):
     def _design(self, features: pd.DataFrame):
         g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
         r = {i: self._csrank(g[i]) for i in range(1, 7)}
-        t = {i: self._cs_tanh(g[i]) for i in range(1, 7)}
 
         d24 = g[2] - g[4]
         s24 = self._csrank(d24)
@@ -70,8 +61,6 @@ class MyPredictor(Predictor):
             "s12": s12,
             "s13": s13,
             "s35": s35,
-            "t24": self._csrank(t[2] - t[4]),
-            "t13": self._csrank(t[1] - t[3]),
             "i23_6": (r[2] - r[3]) * r[6],
             "i24_5": (r[2] - r[4]) * r[5],
             "i14_6": (r[1] - r[4]) * r[6],
@@ -84,8 +73,12 @@ class MyPredictor(Predictor):
         X = np.hstack(
             [b[tickers].to_numpy(dtype=np.float64).reshape(-1, 1) for b in blocks.values()]
         )
-        anchor_bases = [r[5][tickers].fillna(0.0), r[6][tickers].fillna(0.0)]
-        return X, anchor_bases, tickers, s24.index
+        bases = [
+            r[5][tickers].fillna(0.0),
+            r[6][tickers].fillna(0.0),
+            s24[tickers].fillna(0.0),
+        ]
+        return X, bases, tickers, s24.index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, _, tickers, _ = self._design(features)
@@ -105,7 +98,7 @@ class MyPredictor(Predictor):
         ]
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        X, anchor_bases, tickers, index = self._design(features)
+        X, bases, tickers, index = self._design(features)
         dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0))
 
         raw = np.mean([m.predict(dtest) for m in self.models], axis=0)
@@ -113,9 +106,9 @@ class MyPredictor(Predictor):
         pred = pred.sub(pred.mean(axis=1), axis=0).fillna(0.0)
 
         orth = pred.copy()
-        for basis in anchor_bases:
+        for basis in bases:
             orth = self._orthogonalize(orth, basis)
-        pred = 0.85 * orth + 0.15 * pred
+        pred = 0.90 * orth + 0.10 * pred
 
         lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
         lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
