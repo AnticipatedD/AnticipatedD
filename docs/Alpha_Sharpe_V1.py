@@ -1,12 +1,3 @@
-# /// script
-# dependencies = [
-#   "numpy",
-#   "pandas",
-#   "scikit-learn",
-#   "xgboost>=2.0.0",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
