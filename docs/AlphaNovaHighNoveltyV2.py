@@ -31,18 +31,18 @@ class AlphaNovaHighNoveltyV2(Predictor):
         self.ridge_model = None
         self.xgb_params = {
             "objective": "reg:squarederror",
-            "max_depth": 4,
-            "eta": 0.05,
-            "subsample": 0.08,
-            "colsample_bytree": 0.08,
+            "max_depth": 3,
+            "eta": 0.04,
+            "subsample": 0.8,
+            "colsample_bytree": 0.7,
             "min_child_weight": 500,
-            "reg_lambda": 22.0,
+            "reg_lambda": 12.0,
             "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
             "seed": 108,
         }
-        self.n_rounds = 50
+        self.n_rounds = 45
         self.smooth_span = 60
 
     @staticmethod
@@ -120,7 +120,7 @@ class AlphaNovaHighNoveltyV2(Predictor):
         X_clean = np.nan_to_num(X[ok], nan=0.0, posinf=0.0, neginf=0.0)
         y_clean = y[ok]
 
-        if len(y_clean) < 160:
+        if len(y_clean) < 100:
             return
 
         # Shallow XGBoost on higher-order interaction space
