@@ -17,11 +17,11 @@ warnings.filterwarnings("ignore")
 class SkewRegimeRidgePredictor(Predictor):
     def __init__(self):
         self.model = None
-        self.alpha = 3200.0
-        self.ema1_span = 180
-        self.ema2_span = 120
+        self.alpha = 5050.0
+        self.ema1_span = 185
+        self.ema2_span = 125
         self.slow_span = 1800
-        self.trade_band = 0.28
+        self.trade_band = 0.29
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -33,20 +33,9 @@ class SkewRegimeRidgePredictor(Predictor):
     @staticmethod
     def _cs_skew(df: pd.DataFrame) -> pd.Series:
         med = df.median(axis=1)
-        mad = df.sub(med, axis=0).abs().median(axis=1)
-        scale = 1.4826 * mad
-        safe_scale = scale.where(scale > 1e-12, 1.0)
-        s = (df.mean(axis=1) - med) / safe_scale
-        return np.tanh(2.0 * s.where(scale > 1e-12, 0.0)).fillna(0.0)
-
-    @staticmethod
-    def _orthogonalize(target_df: pd.DataFrame, basis_df: pd.DataFrame) -> pd.DataFrame:
-        t_c = target_df.sub(target_df.mean(axis=1), axis=0).fillna(0.0)
-        b_c = basis_df.sub(basis_df.mean(axis=1), axis=0).fillna(0.0)
-        num = (t_c * b_c).sum(axis=1)
-        den = (b_c * b_c).sum(axis=1)
-        beta = np.where(den > 1e-12, num / np.where(den > 1e-12, den, 1.0), 0.0)
-        return t_c.sub(b_c.mul(beta, axis=0), axis=0)
+        std = df.std(axis=1).replace(0.0, np.nan)
+        raw_skew = ((df.mean(axis=1) - med) / std).fillna(0.0)
+        return np.tanh(2.5 * raw_skew)
 
     def _design(self, features: pd.DataFrame):
         g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
@@ -56,37 +45,30 @@ class SkewRegimeRidgePredictor(Predictor):
         sk6 = self._cs_skew(g[6])
         sk1 = self._cs_skew(g[1])
 
-        # Orthogonalized residual anchors outside the F2-F4 / F6 cluster
-        occ_24 = g[2] - g[4]
-        orth_15 = self._csrank(self._orthogonalize(g[1] - g[5], occ_24))
-        orth_35 = self._csrank(self._orthogonalize(g[3] - g[5], occ_24))
-        orth_13 = self._csrank(self._orthogonalize(g[1] - g[3], occ_24))
-
         blocks = [
-            # 1. Orthogonalized unconditional anchors (stabilizes IC and lifts City Novelty > 65 deg)
-            orth_15,
-            orth_35,
-            orth_13,
-            self._orthogonalize((r[1] ** 2) - (r[3] ** 2), r[2] - r[4]),
-            self._orthogonalize((r[5] ** 2) - (r[1] ** 2), r[2] - r[4]),
-            # 2. High-Global-Novelty skew-regime interactions (preserves ~75-82 deg Global Novelty)
             r[5].mul(sk6, axis=0),
             r[6].mul(sk5, axis=0),
             (r[1] - r[4]).mul(sk6, axis=0),
             (r[2] - r[3]).mul(sk5, axis=0),
             (r[5] - r[6]).mul(sk1, axis=0),
             r[1].mul(sk5, axis=0),
+            r[2].mul(sk6, axis=0),
             r[3].mul(sk5, axis=0),
+            r[4].mul(sk6, axis=0),
+            (r[1] ** 2) - (r[3] ** 2),
+            (r[5] ** 2) - (r[6] ** 2),
         ]
         tickers = list(r[1].columns)
-        X = np.hstack([b[tickers].to_numpy(dtype=np.float64).reshape(-1, 1) for b in blocks])
+        X = np.hstack(
+            [b[tickers].to_numpy(dtype=np.float64).reshape(-1, 1) for b in blocks]
+        )
         return X, tickers, r[1].index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, tickers, _ = self._design(features)
-        y = target[tickers].clip(-3.0, 3.0).to_numpy(dtype=np.float64).reshape(-1)
+        y = self._csrank(target[tickers]).to_numpy(dtype=np.float64).reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
-        if np.sum(ok) < 200:
+        if np.sum(ok) < 500:
             self.model = None
             return
         self.model = Ridge(alpha=self.alpha, fit_intercept=False)
@@ -109,7 +91,7 @@ class SkewRegimeRidgePredictor(Predictor):
         p = sig.sub(sig.mean(axis=1), axis=0).fillna(0.0)
         std = p.std(axis=1)
         safe_std = std.where(std > 1e-12, 1.0)
-        z = p.div(safe_std, axis=0).where(std > 1e-12, 0.0).clip(-2.8, 2.8)
+        z = p.div(safe_std, axis=0).where(std > 1e-12, 0.0).clip(-3.0, 3.0)
         target_pos = z.sub(z.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
