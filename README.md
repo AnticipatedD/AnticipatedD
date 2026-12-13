@@ -244,7 +244,7 @@ I'm always interested in discussing innovative solutions, exploring new technolo
 
 ## 📊 GitHub Stats
 
-![GitHub Stats](https://github-readme-stats.vercel.app/api?username=AnticipatedD&show_icons=true&theme=radical&include_all_commits=true)
+![GitHub Stats](https://github-readme-stats.vercel.app/api?username=AnticipatedD&show_icons=true&theme=radical)
 
 ![Top Languages](https://github-readme-stats.vercel.app/api/top-langs/?username=AnticipatedD&layout=compact&theme=radical)
 
