@@ -242,7 +242,11 @@ I'm always interested in discussing innovative solutions, exploring new technolo
 - **Alternative GitHub**: [@myou260312-eng](https://github.com/myou260312-eng)
 - **Project**: [Vane-Guard Sovereign Framework](https://vane-guard-sovereign-framework.vercel.app)
 
----
+## 📊 GitHub Stats
+
+![GitHub Stats](https://github-readme-stats.vercel.app/api?username=AnticipatedD&show_icons=true&theme=radical&include_all_commits=true)
+
+![Top Languages](https://github-readme-stats.vercel.app/api/top-langs/?username=AnticipatedD&layout=compact&theme=radical)
 
 ## 🎯 Current Focus
 
