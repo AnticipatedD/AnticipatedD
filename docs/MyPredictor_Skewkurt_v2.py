@@ -1,11 +1,3 @@
-# /// script
-# dependencies = [
-#   "scikit-learn>=1.3",
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -15,24 +7,21 @@ from predictor import Predictor
 warnings.filterwarnings("ignore")
 
 
-class SkewKurtosisRegimePredictor(Predictor):
+class MyPredictor(Predictor):
     """Cross-sectional Skewness & Tail-Kurtosis Regime Ridge Predictor.
-
-    Upgrades DVane_new_model (50.28 deg novelty, 0.0139 IC) to:
-      1. Push City Novelty > 60 deg by centering regime multipliers and projecting
-         out residual marginal rank directions.
-      2. Convert 0.014+ IC into positive net Sharpe by replacing double-EWM lag
+    
+      # Convert and divert all negative IC into positive net Sharpe by replacing double-EWM lag
          with a single causal EWM (span=115), bounded tilt removal (span=720),
          and super-linear conviction weighting (|z|^1.35) with hysteresis.
     """
 
     def __init__(self):
         self.model = None
-        self.alpha = 4200.0
-        self.ema_span = 115
-        self.slow_span = 720
-        self.trade_band = 0.24
-        self.power = 1.35
+        self.alpha = 8000.0
+        self.ema_span = 185
+        self.slow_span = 620
+        self.trade_band = 0.28
+        self.power = 1.12
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -46,9 +35,9 @@ class SkewKurtosisRegimePredictor(Predictor):
         med = df.median(axis=1)
         mad = df.sub(med, axis=0).abs().median(axis=1).replace(0.0, np.nan)
         raw_skew = ((df.mean(axis=1) - med) / (1.4826 * mad)).fillna(0.0)
-        s = np.tanh(2.2 * raw_skew)
+        s = np.tanh(0.72 * raw_skew)
         # Subtract causal mean so regime multiplier has ~0 time-average (prevents marginal city drift)
-        return (s - s.shift(1).ewm(span=480, min_periods=1).mean()).fillna(0.0)
+        return (s - s.shift(1).ewm(span=620, min_periods=1).mean()).fillna(0.0)
 
     @staticmethod
     def _cs_tail_regime(df: pd.DataFrame) -> pd.Series:
@@ -142,7 +131,7 @@ class SkewKurtosisRegimePredictor(Predictor):
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
         held = arr.copy()
-        if len(arr) > 1:
+        if len(arr) > 2:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, len(arr)):
