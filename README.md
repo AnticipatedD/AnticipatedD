@@ -237,6 +237,7 @@ I'm always interested in discussing innovative solutions, exploring new technolo
 - **My AppWeb**: [My AppWeb](https://mdabul.netlify.app)
 - **Facebook**: [Facebook](https://www.facebook.com/mdabulhossain1008)
 - **Instagram**: [Instagram](https://www.instagram.com/mdabulhossain2026)
+- **YouTube**: [YouTube](https://www.youtube.com/@harigov63)
 - **Organization**: [Vane Enterprise LLC](https://vane-enterprise.github.io)
 - **Alternative GitHub**: [@myou260312-eng](https://github.com/myou260312-eng)
 - **Project**: [Vane-Guard Sovereign Framework](https://vane-guard-sovereign-framework.vercel.app)
