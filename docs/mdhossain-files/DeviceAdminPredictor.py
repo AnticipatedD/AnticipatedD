@@ -1,11 +1,3 @@
-# /// script
-# dependencies = [
-#   "xgboost>=2.0",
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -15,7 +7,7 @@ from predictor import Predictor
 warnings.filterwarnings("ignore")
 
 
-class AmonRaS2V19Predictor(Predictor):
+class DeviceAdminPredictor(Predictor):
     def __init__(self):
         self.models = []
         self.seeds = (11, 42, 97, 173, 257)
@@ -25,14 +17,14 @@ class AmonRaS2V19Predictor(Predictor):
             "max_depth": 2,
             "eta": 0.035,
             "subsample": 0.80,
-            "colsample_bytree": 0.75,
-            "min_child_weight": 900,
-            "reg_lambda": 22.0,
+            "colsample_bytree": 0.20,
+            "min_child_weight": 1050,
+            "reg_lambda": 5.0,
             "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.n_rounds = 30
+        self.n_rounds = 42
 
         # Calibrated multi-day smoothing + causal tilt removal + 5bp turnover deadzone
         self.smooth_span = 160
@@ -66,7 +58,7 @@ class AmonRaS2V19Predictor(Predictor):
         return features[cols]
 
     def _blocks(self, features: pd.DataFrame) -> dict[str, pd.DataFrame]:
-        # Strictly Feature.1..4 orthogonal subspace (60.79 deg City Novelty)
+        # Strictly orthogonal subspace
         g = {i: self._get_feat(features, f"Feature.{i}") for i in range(1, 5)}
         r = {i: self._csrank(g[i]) for i in range(1, 5)}
 
@@ -131,7 +123,7 @@ class AmonRaS2V19Predictor(Predictor):
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 2:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
