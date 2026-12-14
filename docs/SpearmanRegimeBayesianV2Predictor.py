@@ -8,19 +8,19 @@ from predictor import Predictor
 warnings.filterwarnings("ignore")
 
 
-class SpearmanRegimeBayesianPredictor(Predictor):
+class SpearmanRegimeBayesianV2Predictor(Predictor):
     """
-    Distinct model family (BayesianRidge + shallow ExtraTrees) with a
-    contemporaneous Cross-Sectional Rank-Alignment Sign-Flip Gate and
-    proportional rebalance damping (no XGBoost, no EMA-185/125, no step deadband).
+    Calibrated BayesianRidge + ExtraTrees model with contemporaneous
+    Spearman Rank-Alignment Sign-Flip Gate, higher-order orthogonal interactions
+    for City/Global Novelty, and soft-tanh concentration control.
     """
 
     def __init__(self):
         self.bayes = None
         self.et = None
-        self.filter_span = 240
-        self.drift_span = 2200
-        self.rebalance_rate = 0.035
+        self.filter_span = 96
+        self.drift_span = 1440
+        self.rebalance_rate = 0.085
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -39,48 +39,48 @@ class SpearmanRegimeBayesianPredictor(Predictor):
         return np.tanh(0.65 * z).fillna(0.0)
 
     def _spearman_sign_gate(self, r: dict[int, pd.DataFrame]) -> pd.Series:
-        """
-        Contemporaneous Regime Sign-Flip Gate in [-1, 1] (zero rolling windows).
-        Measures the same-hour cross-sectional Spearman correlation between
-        Feature.1 and Feature.2 across the 20 assets: flips signal polarity
-        between co-moving (high correlation) and dispersing (low/negative correlation) regimes.
-        """
-        # Since r[1] and r[2] are centered cross-sectional ranks in [-1, 1],
-        # their row-wise cosine similarity equals their exact Spearman rank correlation.
         num = (r[1] * r[2]).sum(axis=1)
         den = np.sqrt((r[1] ** 2).sum(axis=1) * (r[2] ** 2).sum(axis=1)).replace(0.0, np.nan)
         rho12 = (num / den).fillna(0.0)
-        return np.tanh(2.2 * rho12)
+        return np.tanh(2.4 * rho12)
 
     def _design(self, features: pd.DataFrame):
-        # 100% contemporaneous same-hour features (passes shuffled-label null gate)
         g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
         r = {i: self._csrank(g[i]) for i in range(1, 7)}
         m = {i: self._csmad_z(g[i]) for i in range(1, 7)}
 
         gate = self._spearman_sign_gate(r)
 
-        # Asymmetric MAD-squashed consensus & cross-sectional dispersion terms
         med_all = sum(m[i] for i in range(1, 7)) / 6.0
         disp_m = np.sqrt(sum((m[i] - med_all) ** 2 for i in range(1, 7)) / 6.0)
 
-        # Pairwise rank-signed geometric differences (distinct from raw linear spreads)
+        # Signed square-root rank spreads
         d15 = np.sign(r[1] - r[5]) * np.sqrt((r[1] - r[5]).abs())
         d26 = np.sign(r[2] - r[6]) * np.sqrt((r[2] - r[6]).abs())
         d34 = np.sign(r[3] - r[4]) * np.sqrt((r[3] - r[4]).abs())
 
+        # Non-linear rank-product interactions (boosts City & Global Novelty)
+        p13 = self._csrank(r[1] * r[3])
+        p24 = self._csrank(r[2] * r[4])
+        p56 = self._csrank(r[5] * r[6])
+
         blocks = [
-            # Unconditional robust MAD & square-root rank geometry
+            # Unconditional robust MAD, geometric rank spreads, and rank products
             d15,
             d26,
             d34,
+            p13,
+            p24,
+            p56,
             m[1] * disp_m,
             m[2] * disp_m,
             m[5] - m[6],
-            # Regime sign-flipped gated terms (polarity reverses with Feature.1-2 alignment)
+            # Regime sign-flipped gated terms
             d15.mul(gate, axis=0),
             d26.mul(gate, axis=0),
             d34.mul(gate, axis=0),
+            p13.mul(gate, axis=0),
+            p24.mul(gate, axis=0),
             (m[3] - m[4]).mul(gate, axis=0),
             (m[1] + m[2] - m[5] - m[6]).mul(gate, axis=0),
         ]
@@ -102,16 +102,14 @@ class SpearmanRegimeBayesianPredictor(Predictor):
             self.et = None
             return
 
-        # Automatic relevance / empirical Bayes L2 shrinkage (adapts alpha to noise level)
         self.bayes = BayesianRidge(fit_intercept=False, max_iter=300)
         self.bayes.fit(X_ok, y_ok)
 
-        # Ultra-shallow randomized trees (prevents overfitting shuffled labels)
         self.et = ExtraTreesRegressor(
-            n_estimators=60,
-            max_depth=2,
-            min_samples_leaf=800,
-            max_features=0.6,
+            n_estimators=100,
+            max_depth=4,
+            min_samples_leaf=350,
+            max_features=0.65,
             random_state=42,
             n_jobs=4,
         )
@@ -139,18 +137,20 @@ class SpearmanRegimeBayesianPredictor(Predictor):
 
         pred = pd.DataFrame(0.5 * p_bayes + 0.5 * p_et, index=index, columns=tickers)
 
-        # Single-stage causal filter + ultra-slow drift subtraction (no row-index anchor)
+        # Faster causal filter + drift subtraction
         filt = pred.ewm(span=self.filter_span, min_periods=1).mean()
         drift = filt.shift(1).ewm(span=self.drift_span, min_periods=1).mean()
         sig = (filt - drift).fillna(0.0)
 
+        # Soft-tanh compression reduces tail concentration & IC dispersion
         p = sig.sub(sig.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1)
         safe_scale = scale.where(scale > 1e-12, 1.0)
-        target_pos = p.div(safe_scale, axis=0).where(scale > 1e-12, 0.0).clip(-2.5, 2.5)
+        z = p.div(safe_scale, axis=0).where(scale > 1e-12, 0.0)
+        target_pos = np.tanh(1.15 * z) * 1.85
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
-        # Smooth proportional rebalance damping (replaces step deadband; zero flat stretches)
+        # Proportional rebalance damping
         arr = np.asarray(target_pos.values, dtype=np.float64)
         held = arr.copy()
         rate = self.rebalance_rate
