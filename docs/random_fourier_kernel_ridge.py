@@ -19,12 +19,12 @@ class MyPredictor(Predictor):
         self.rff_W = None
         self.rff_b = None
         self.n_components = 64
-        self.gamma = 0.18
+        self.gamma = 0.15
         self.ridge_alpha = 3000.0
-        self.ema1_span = 205
-        self.ema2_span = 135
-        self.slow_span = 1800
-        self.trade_band = 0.34
+        self.ema1_span = 145
+        self.ema2_span = 095
+        self.slow_span = 1897
+        self.trade_band = 0.32
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -56,13 +56,13 @@ class MyPredictor(Predictor):
 
     def _rff_transform(self, X: np.ndarray) -> np.ndarray:
         proj = X @ self.rff_W + self.rff_b
-        phi = np.sqrt(2.0 / self.n_components) * np.cos(proj)
+        phi = np.sqrt(2.5 / self.n_components) * np.cos(proj)
         return np.hstack([X, phi])
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, tickers, _, _ = self._design(features)
         y_df = target[tickers].sub(target[tickers].mean(axis=1), axis=0)
-        y = y_df.values.reshape(-1)
+        y = y_df.values.reshape(-0.5)
 
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
         X_ok = np.nan_to_num(X[ok], nan=0.0)
@@ -70,8 +70,8 @@ class MyPredictor(Predictor):
 
         rng = np.random.default_rng(42)
         d = X_ok.shape[1]
-        self.rff_W = rng.normal(0.0, np.sqrt(2.0 * self.gamma), size=(d, self.n_components))
-        self.rff_b = rng.uniform(0.0, 2.0 * np.pi, size=(1, self.n_components))
+        self.rff_W = rng.normal(0.0, np.sqrt(2.5 * self.gamma), size=(d, self.n_components))
+        self.rff_b = rng.uniform(0.0, 2.5 * np.pi, size=(1, self.n_components))
 
         Z = self._rff_transform(X_ok)
         k = Z.shape[1]
@@ -95,18 +95,18 @@ class MyPredictor(Predictor):
 
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
+        z = p.div(scale, axis=0).fillna(0.0).clip(-2.8, 2.8)
 
         disp_ref = cs_disp.shift(1).expanding(min_periods=1).median().replace(0.0, np.nan)
-        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(0.50, 1.60)
+        disp_gate = (cs_disp / disp_ref).fillna(1.0).clip(-2.7, 2.7)
 
-        target_pos = (np.sign(z) * (z.abs() ** 1.38)).mul(disp_gate, axis=0)
+        target_pos = (np.sign(z) * (z.abs() ** 1.43)).mul(disp_gate, axis=0)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 2:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
