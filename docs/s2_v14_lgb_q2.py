@@ -1,11 +1,3 @@
-# /// script
-# dependencies = [
-#   "lightgbm>=4.0",
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -26,7 +18,7 @@ class MyPredictor(Predictor):
             "extra_trees": True,
             "num_leaves": 5,
             "max_depth": 2,
-            "learning_rate": 0.03,
+            "learning_rate": 0.035,
             "subsample": 0.75,
             "subsample_freq": 1,
             "colsample_bytree": 0.70,
@@ -37,9 +29,9 @@ class MyPredictor(Predictor):
             "n_jobs": 4,
             "verbose": -1,
         }
-        self.ema1_span = 185
-        self.ema2_span = 120
-        self.slow_span = 1750
+        self.ema1_span = 175
+        self.ema2_span = 125
+        self.slow_span = 1950
         self.trade_band = 0.30
 
     @staticmethod
@@ -123,7 +115,7 @@ class MyPredictor(Predictor):
 
         # Partial (45%) orthogonalization against Q18: preserves IC to pass gate while reducing correlation
         pred_orth = self._orthogonalize(pred, q18_basis)
-        pred = 0.45 * pred_orth + 0.55 * pred
+        pred = 0.85 * pred_orth + 0.15 * pred
 
         lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
         lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
@@ -133,7 +125,7 @@ class MyPredictor(Predictor):
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
         z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
-        target_pos = np.sign(z) * (z.abs() ** 1.35)
+        target_pos = np.sign(z) * (z.abs() ** 1.45)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
