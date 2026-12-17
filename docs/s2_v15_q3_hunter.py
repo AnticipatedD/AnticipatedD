@@ -1,11 +1,3 @@
-# /// script
-# dependencies = [
-#   "lightgbm>=4.0",
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -18,29 +10,30 @@ warnings.filterwarnings("ignore")
 class MyPredictor(Predictor):
     def __init__(self):
         self.models = []
-        self.seeds = (29, 73, 139, 197, 263)
+        self.seeds = (37, 83, 149, 227, 311)
         self.params = {
             "objective": "huber",
             "alpha": 0.015,
             "boosting_type": "gbdt",
             "extra_trees": True,
-            "num_leaves": 5,
+            "num_leaves": 4,
             "max_depth": 2,
-            "learning_rate": 0.032,
-            "subsample": 0.78,
+            "learning_rate": 0.05,
+            "subsample": 0.76,
             "subsample_freq": 1,
             "colsample_bytree": 0.72,
-            "min_child_samples": 900,
+            "min_child_samples": 950,
             "reg_alpha": 2.2,
-            "reg_lambda": 22.0,
-            "n_estimators": 44,
+            "reg_lambda": 5.0,
+            "n_estimators": 40,
             "n_jobs": 4,
-            "verbose": -1,
+            "verbose": 0,
         }
+        # Proven [★ Q18] causal smoothing & 5bp turnover control
         self.ema1_span = 180
         self.ema2_span = 120
         self.slow_span = 1800
-        self.trade_band = 0.30
+        self.trade_band = 0.28
 
     @staticmethod
     def _robust_tanh(df: pd.DataFrame) -> pd.DataFrame:
@@ -67,47 +60,47 @@ class MyPredictor(Predictor):
         t_feat = {i: self._robust_tanh(g[i]) for i in range(1, 7)}
         r = {i: self._csrank(g[i]) for i in range(1, 7)}
 
-        # Full subspace occupied by [★ Q18] hectictulip_s2_v12fixed.py
+        # Exact subspace occupied by [★ Q18] (hectictulip_s2_v12fixed.py) & crowded baseline
         s24 = self._csrank(g[2] - g[4])
         s12 = self._csrank(self._orthogonalize(g[1] - g[2], g[2] - g[4]))
         s13 = self._csrank(self._orthogonalize(g[1] - g[3], g[2] - g[4]))
-        q18_basis = (s24 + 0.7 * s12 + 0.6 * s13 + 0.8 * r[5] + 0.8 * r[6]).fillna(0.0)
+        occupied_basis = (s24 + 0.75 * s12 + 0.65 * s13 + 0.85 * r[5] + 0.85 * r[6]).fillna(0.0)
 
-        # Orthogonalized nonlinear MAD-copula ratios & higher-order interactions
-        energy = (t_feat[1].abs() + t_feat[3].abs() + t_feat[4].abs()) / 3.0
-        rat_24 = self._csrank(self._orthogonalize((t_feat[2] - t_feat[4]) / (0.5 + energy), q18_basis))
-        rat_31 = self._csrank(self._orthogonalize((t_feat[3] - t_feat[1]) / (0.5 + energy), q18_basis))
-        rat_56 = self._csrank(self._orthogonalize((t_feat[5] - t_feat[6]) / (0.5 + energy), q18_basis))
-        rat_34 = self._csrank(self._orthogonalize((t_feat[3] - t_feat[4]) / (0.5 + energy), q18_basis))
+        # Unexplored orthogonal nonlinear spreads & MAD-copula ratios
+        energy = (t_feat[2].abs() + t_feat[3].abs() + t_feat[4].abs()) / 3.0
+        rat_34 = self._csrank(self._orthogonalize((t_feat[3] - t_feat[4]) / (0.5 + energy), occupied_basis))
+        rat_45 = self._csrank(self._orthogonalize((t_feat[4] - t_feat[5]) / (0.5 + energy), occupied_basis))
+        rat_16 = self._csrank(self._orthogonalize((t_feat[1] - t_feat[6]) / (0.5 + energy), occupied_basis))
+        rat_23 = self._csrank(self._orthogonalize((t_feat[2] - t_feat[3]) / (0.5 + energy), occupied_basis))
 
-        # Signed geometric & cubic tail interactions (orthogonalized against Q18)
-        geom_246 = self._orthogonalize(
-            np.sign(t_feat[2] - t_feat[4]) * np.sqrt((t_feat[2] - t_feat[4]).abs() * r[6].abs()),
-            q18_basis,
+        # Orthogonalized geometric & cubic tail interactions
+        geom_346 = self._orthogonalize(
+            np.sign(t_feat[3] - t_feat[4]) * np.sqrt((t_feat[3] - t_feat[4]).abs() * r[6].abs()),
+            occupied_basis,
         )
-        geom_315 = self._orthogonalize(
-            np.sign(t_feat[3] - t_feat[1]) * np.sqrt((t_feat[3] - t_feat[1]).abs() * r[5].abs()),
-            q18_basis,
+        geom_165 = self._orthogonalize(
+            np.sign(t_feat[1] - t_feat[6]) * np.sqrt((t_feat[1] - t_feat[6]).abs() * r[5].abs()),
+            occupied_basis,
         )
-        cubic_16 = self._orthogonalize((r[1] ** 3) * r[6], q18_basis)
-        cubic_25 = self._orthogonalize((r[2] ** 3) * r[5], q18_basis)
-        prod_34 = self._orthogonalize(t_feat[3] * t_feat[4], q18_basis)
+        cubic_35 = self._orthogonalize((r[3] ** 3) * r[5], occupied_basis)
+        cubic_46 = self._orthogonalize((r[4] ** 3) * r[6], occupied_basis)
+        prod_14 = self._orthogonalize(t_feat[1] * t_feat[4], occupied_basis)
 
         blocks = [
-            rat_24,
-            rat_31,
-            rat_56,
             rat_34,
-            geom_246,
-            geom_315,
-            cubic_16,
-            cubic_25,
-            prod_34,
+            rat_45,
+            rat_16,
+            rat_23,
+            geom_346,
+            geom_165,
+            cubic_35,
+            cubic_46,
+            prod_14,
         ]
 
-        tickers = sorted(rat_24.columns, key=lambda c: int(c.split(".")[-1]))
+        tickers = sorted(rat_34.columns, key=lambda c: int(c.split(".")[-1]))
         X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
-        return X, q18_basis[tickers], tickers, rat_24.index
+        return X, occupied_basis[tickers], tickers, rat_34.index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, _, tickers, _ = self._design(features)
@@ -123,32 +116,32 @@ class MyPredictor(Predictor):
             self.models.append(est)
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert len(self.models) > 2
-        X, q18_basis, tickers, index = self._design(features)
+        assert len(self.models) > 0
+        X, occupied_basis, tickers, index = self._design(features)
         orig_cols = list(features["Feature.1"].columns)
         X_clean = np.nan_to_num(X, nan=0.0)
 
         raw = np.mean([m.predict(X_clean) for m in self.models], axis=0)
         pred = pd.DataFrame(raw.reshape(-1, len(tickers)), index=index, columns=tickers)
 
-        # 90% orthogonal projection against Q18's full subspace (targets >60 deg Global Novelty)
-        pred_orth = self._orthogonalize(pred, q18_basis)
-        pred = 0.90 * pred_orth + 0.10 * pred
+        # Strip 95% of [★ Q18]'s occupied subspace so correlation stays < 0.5 (new city)
+        pred_orth = self._orthogonalize(pred, occupied_basis)
+        pred = 0.95 * pred_orth + 0.05 * pred
 
-        # Proven 2nd-order causal low-pass + slow baseline removal
+        # Proven [★ Q18] 2nd-order causal low-pass + slow baseline removal
         lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
         lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
         slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
         signal = (lp2 - slow).fillna(0.0)
 
-        # Cross-sectional unit-variance scaling + conviction power (1.35)
+        # Cross-sectional unit-variance scaling + 1.40 conviction power
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
-        z = p.div(scale, axis=0).fillna(0.0).clip(-2.8, 2.8)
-        target_pos = np.sign(z) * (z.abs() ** 1.42)
+        z = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
+        target_pos = np.sign(z) * (z.abs() ** 1.40)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
-        # Causal hysteresis no-trade band (0.30) keeps 5bp fee drag low
+        # Causal hysteresis no-trade band (0.28)
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows = arr.shape[0]
         held = arr.copy()
