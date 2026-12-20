@@ -12,99 +12,108 @@ class MyPredictor(Predictor):
     def __init__(self):
         self.xgb_models = []
         self.lgb_models = []
-        self.seeds = (17, 43, 89)
+        self.seeds = (11, 39, 153)
 
         self.xgb_params = {
-            "objective": "reg:squarederror",
+            "objective": "reg:pseudohubererror",
+            "huber_slope": 0.015,
             "max_depth": 2,
-            "eta": 0.05,
-            "subsample": 0.08,
-            "colsample_bytree": 0.08,
-            "min_child_weight": 500,
-            "reg_lambda": 22.0,
-            "reg_alpha": 2.5,
+            "eta": 0.035,
+            "subsample": 0.72,
+            "colsample_bytree": 0.70,
+            "min_child_weight": 990,
+            "reg_lambda": 5.0,
+            "reg_alpha": 2.0,
             "verbosity": 0,
             "nthread": 4,
         }
-        self.xgb_rounds = 28
+        self.xgb_rounds = 24
 
         self.lgb_params = {
-            "objective": "regression",
+            "objective": "huber",
+            "alpha": 0.015,
             "boosting_type": "gbdt",
-            "num_leaves": 4,
+            "extra_trees": False,
+            "num_leaves": 5,
             "max_depth": 2,
-            "learning_rate": 0.035,
-            "subsample": 0.75,
+            "learning_rate": 0.05,
+            "subsample": 0.08,
             "subsample_freq": 1,
-            "colsample_bytree": 0.70,
-            "min_child_samples": 550,
+            "colsample_bytree": 0.08,
+            "min_child_samples": 528,
             "reg_alpha": 2.0,
-            "reg_lambda": 5.0,
-            "n_estimators": 28,
+            "reg_lambda": 15.0,
+            "n_estimators": 32,
             "n_jobs": 4,
-            "random_state": 42,
-            "verbose": -1,
+            "verbose": 0,
         }
 
-        self.smooth_span = 140
+        self.ema1_span = 180
+        self.ema2_span = 140
+        self.slow_span = 1800
         self.trade_band = 0.50
+
+    @staticmethod
+    def _robust_tanh(df: pd.DataFrame) -> pd.DataFrame:
+        med = df.median(axis=1)
+        mad = (df.sub(med, axis=0)).abs().median(axis=1).replace(0.0, np.nan)
+        z = df.sub(med, axis=0).div(1.4826 * mad, axis=0).fillna(0.0)
+        return np.tanh(0.70 * z)
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
         r = df.rank(axis=1, method="average")
-        n = df.notna().sum(axis=1).to_numpy()[:, None]
+        n = df.notna().sum(axis=1).values.reshape(-1, 1)
         return ((r - 0.5 * (n + 1.0)) / (0.5 * np.maximum(n - 1.0, 1.0))).fillna(0.0)
 
     def _design(self, features: pd.DataFrame):
-        orig_cols = list(features["Feature.1"].columns)
-        tickers = sorted(orig_cols, key=lambda c: int(c.split(".")[-1]))
-        index = features["Feature.1"].index
+        g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
+        tickers = sorted(g[1].columns, key=lambda c: int(c.split(".")[-1]))
+        index = g[1].index
         if len(index) == 0 or len(tickers) == 0:
-            return None, tickers, orig_cols, index
+            return None, tickers, index
 
-        g = {i: features[f"Feature.{i}"][tickers] for i in range(1, 7)}
-        r = {i: self._csrank(g[i]) for i in range(1, 7)}
+        t = {i: self._robust_tanh(g[i][tickers]) for i in range(1, 7)}
+        r = {i: self._csrank(g[i][tickers]) for i in range(1, 7)}
 
-        # Orthogonal non-linear rank basis (avoids s24/s12/rat_24 city cluster)
-        r_stack = np.stack([r[i].to_numpy(dtype=np.float64) for i in range(1, 7)], axis=0)
-        cs_disp = pd.DataFrame(r_stack.std(axis=0), index=index, columns=tickers)
-        cs_disp_rank = self._csrank(cs_disp)
+        energy = (t[1].abs() + t[3].abs() + t[4].abs()) / 3.0
+        rat_24 = self._csrank((t[2] - t[4]) / (0.5 + energy))
+        rat_31 = self._csrank((t[3] - t[1]) / (0.5 + energy))
+        rat_42 = self._csrank((t[4] - t[2]) / (0.5 + energy))
 
-        # Signed quadratic rank curvature
-        q1 = r[1] * r[1].abs()
-        q3 = r[3] * r[3].abs()
-        q5 = r[5] * r[5].abs()
-        q6 = r[6] * r[6].abs()
+        geom_246 = np.sign(t[2] - t[4]) * np.sqrt((t[2] - t[4]).abs() * r[6].abs())
+        geom_315 = np.sign(t[3] - t[1]) * np.sqrt((t[3] - t[1]).abs() * r[5].abs())
 
-        # Three-way parity & cross-rank concordance
-        parity_135 = self._csrank(r[1] * r[3] * r[5])
-        parity_246 = self._csrank(r[2] * r[4] * r[6])
-        conc_16 = r[1] * r[6]
-        conc_35 = r[3] * r[5]
-        conc_46 = r[4] * r[6]
-
-        # Regime-conditioned rank features
-        mod_6 = r[6] * (1.0 - cs_disp_rank)
-        mod_5 = r[5] * cs_disp_rank
+        s24 = self._csrank(g[2][tickers] - g[4][tickers])
+        s12 = self._csrank(g[1][tickers] - g[2][tickers])
 
         blocks = [
-            q1, q3, q5, q6,
-            parity_135, parity_246,
-            conc_16, conc_35, conc_46,
-            mod_6, mod_5, cs_disp_rank,
+            rat_24,
+            rat_31,
+            rat_42,
+            geom_246,
+            geom_315,
+            s24,
+            s12,
+            (r[2] - r[3]) * r[6],
+            (r[2] - r[4]) * r[5],
+            t[5] * t[6],
+            t[2] * t[6],
+            r[6] - r[5],
+            t[6],
         ]
 
-        X = np.hstack([b[tickers].to_numpy(dtype=np.float64).reshape(-1, 1) for b in blocks])
+        X = np.hstack([b.values.reshape(-1, 1) for b in blocks])
         X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
-        return X, tickers, orig_cols, index
+        return X, tickers, index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
-        X, tickers, _, index = self._design(features)
+        X, tickers, index = self._design(features)
         if X is None or len(index) < 50:
             return
-        y = target[tickers].to_numpy(dtype=np.float64).reshape(-1)
+        y = target[tickers].values.reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
-        if int(ok.sum()) < 100:
+        if int(ok.sum()) < 5:
             return
         X_ok, y_ok = X[ok], y[ok]
 
@@ -121,7 +130,8 @@ class MyPredictor(Predictor):
             self.lgb_models.append(est)
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        X, tickers, orig_cols, index = self._design(features)
+        X, tickers, index = self._design(features)
+        orig_cols = list(features["Feature.1"].columns)
         n_tickers = len(tickers)
 
         if X is None or len(index) == 0 or len(self.xgb_models) == 0 or len(self.lgb_models) == 0:
@@ -139,19 +149,19 @@ class MyPredictor(Predictor):
         z_lgb = df_lgb.sub(df_lgb.mean(axis=1), axis=0).div(
             df_lgb.std(axis=1).replace(0.0, np.nan), axis=0
         ).fillna(0.0)
-        pred = 0.60 * z_xgb + 0.40 * z_lgb
+        pred = 0.70 * z_xgb + 0.30 * z_lgb
 
-        # Single-stage EWM + causal expanding tilt removal (clears permutation gate)
-        smoothed = pred.ewm(span=self.smooth_span, min_periods=1).mean()
-        expanding_tilt = smoothed.shift(1).expanding(min_periods=1).mean()
-        signal = (smoothed - expanding_tilt).fillna(0.0)
+        lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
+        lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
+        slow = lp2.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
+        signal = (lp2 - slow).fillna(0.0)
 
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.abs().mean(axis=1).replace(0.0, np.nan)
         z = p.div(scale, axis=0).fillna(0.0).clip(-2.5, 2.5)
         target_pos = z.sub(z.mean(axis=1), axis=0).fillna(0.0)
 
-        arr = np.asarray(target_pos.to_numpy(dtype=np.float64))
+        arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = np.zeros_like(arr)
         if n_rows > 0:
