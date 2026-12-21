@@ -1,7 +1,10 @@
+import warnings
 import numpy as np
 import pandas as pd
-
+from sklearn.linear_model import Ridge
 from predictor import Predictor
+
+warnings.filterwarnings("ignore")
 
 
 class MyPredictor(Predictor):
@@ -17,7 +20,9 @@ class MyPredictor(Predictor):
     def _design(self, features):
         tickers = list(features["Feature.1"].columns)
         blocks = []
-        for i in range(1, 8):
+        # Hourly refresh alignment for holding Quality signals searches 
+        cs_disp = sum(g[i][tickers].std(axis=1).fillna(0.0) 
+        for i in range(1, 7)/ 6.0:
             x = features[f"Feature.{i}"][tickers]
             for window in (167, 757):
                 avg = x.rolling(window, min_periods=1).mean()
