@@ -1,11 +1,3 @@
-# /// script
-# dependencies = [
-#   "xgboost>=2.0",
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -18,24 +10,24 @@ warnings.filterwarnings("ignore")
 class MyPredictor(Predictor):
     def __init__(self):
         self.models = []
-        self.seeds = (11, 29, 53, 97, 149)
+        self.seeds = (11, 29, 53, 97)
         self.params = {
             "objective": "reg:pseudohubererror",
-            "huber_slope": 0.015,
+            "huber_slope": 0.018,
             "max_depth": 2,
             "eta": 0.035,
-            "subsample": 0.78,
-            "colsample_bytree": 0.75,
-            "min_child_weight": 850,
-            "reg_lambda": 20.0,
-            "reg_alpha": 2.0,
+            "subsample": 0.79,
+            "colsample_bytree": 0.71,
+            "min_child_weight": 650,
+            "reg_lambda": 22.0,
+            "reg_alpha": 2.5,
             "verbosity": 0,
-            "nthread": 4,
+            "nthread": 3,
         }
         self.ema1_span = 185
-        self.ema2_span = 125
-        self.slow_span = 1800
-        self.trade_band = 0.22
+        self.ema2_span = 115
+        self.slow_span = 1885
+        self.trade_band = 0.55
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -66,9 +58,9 @@ class MyPredictor(Predictor):
         r6 = self._csrank(g6)
 
         d24 = g2 - g4
-        s24 = self._csrank(d24)
+        i24 = self._csrank(d24)
         blocks = [
-            s24,
+            i24,
             self._csrank(self._orthogonalize(g1 - g2, d24)),
             self._csrank(self._orthogonalize(g1 - g3, d24)),
             self._csrank(self._orthogonalize(g3 - g5, d24)),
@@ -80,10 +72,10 @@ class MyPredictor(Predictor):
             r5,
             r6,
         ]
-        tickers = list(s24.columns)
-        crowd_basis = (r5[tickers] + r6[tickers] - s24[tickers]).fillna(0.0)
+        tickers = list(i24.columns)
+        crowd_basis = (r5[tickers] + r6[tickers] - i24[tickers]).fillna(0.0)
         X = np.hstack([b[tickers].values.reshape(-1, 1) for b in blocks])
-        return X, crowd_basis, tickers, s24.index
+        return X, crowd_basis, tickers, i24.index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, _, tickers, _ = self._design(features)
@@ -91,7 +83,7 @@ class MyPredictor(Predictor):
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
         dtrain = xgb.DMatrix(X[ok], label=y[ok])
         self.models = [
-            xgb.train(dict(self.params, seed=s), dtrain, num_boost_round=29)
+            xgb.train(dict(self.params, seed=s), dtrain, num_boost_round=22)
             for s in self.seeds
         ]
 
@@ -102,7 +94,7 @@ class MyPredictor(Predictor):
 
         # Partial Gram-Schmidt orthogonalization against crowd consensus
         pred_orth = self._orthogonalize(pred, crowd_basis)
-        pred = 0.65 * pred_orth + 0.35 * pred
+        pred = 0.69 * pred_orth + 0.31 * pred
 
         lp1 = pred.ewm(span=self.ema1_span, min_periods=1).mean()
         lp2 = lp1.ewm(span=self.ema2_span, min_periods=1).mean()
@@ -111,13 +103,13 @@ class MyPredictor(Predictor):
 
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
-        target_pos = p.div(scale, axis=0).fillna(0.0).clip(-2.0, 2.0)
+        target_pos = p.div(scale, axis=0).fillna(0.0).clip(-3.0, 3.0)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows = arr.shape[0]
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 2:
             curr = arr[0].copy()
             for t in range(1, n_rows):
                 diff = arr[t] - curr
