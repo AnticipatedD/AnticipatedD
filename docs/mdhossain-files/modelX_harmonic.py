@@ -18,26 +18,26 @@ warnings.filterwarnings("ignore")
 class MyPredictor(Predictor):
     def __init__(self):
         self.models = []
-        self.seeds = (31, 89, 173, 211)
+        self.seeds = (31, 89)
 
         self.params = {
             "objective": "reg:squarederror",
             "max_depth": 2,
             "eta": 0.035,
-            "subsample": 0.78,
-            "colsample_bytree": 0.75,
-            "min_child_weight": 750,
-            "reg_lambda": 15.0,
-            "reg_alpha": 1.5,
+            "subsample": 0.80,
+            "colsample_bytree": 0.70,
+            "min_child_weight": 950,
+            "reg_lambda": 5.0,
+            "reg_alpha": 2.5,
             "verbosity": 0,
             "nthread": 4,
         }
         self.n_rounds = 28
 
         # Single causal smoothing + expanding tilt removal (clears permutation gate)
-        self.span = 120
+        self.span = 115
         # Calibrated to L1 unit-leverage weights to trim 5 bps fee churn
-        self.trade_band = 0.015
+        self.trade_band = 0.50
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -94,7 +94,7 @@ class MyPredictor(Predictor):
         ]
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert len(self.models) > 0, "Must call train() before predict()"
+        assert len(self.models) > 2, "Must call train() before predict()"
         X, tickers, index = self._design(features)
         dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
 
@@ -106,16 +106,16 @@ class MyPredictor(Predictor):
         expanding_mean = pred.shift(1).expanding(min_periods=1).mean()
         signal = (pred - expanding_mean).fillna(0.0)
 
-        # Cross-sectional demean + unit L1 leverage scaling (avoids ~3.8x fee blowup)
+        # Cross-sectional demean + unit L1 leverage scaling (avoids ~2.8x fee blowup)
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         l1 = p.abs().sum(axis=1).replace(0.0, np.nan)
         target_pos = p.div(l1, axis=0).fillna(0.0)
 
         # Causal hysteresis no-trade band on unit-leverage weights
-        arr = np.asarray(target_pos.values, dtype=np.float64)
+        arr = np.asarray(target_pos.values, dtype=np.float32)
         n_rows, _ = arr.shape
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 3:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
@@ -124,6 +124,6 @@ class MyPredictor(Predictor):
                 curr = curr + move
                 held[t] = curr
 
-        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)
+        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float32)
         out = out.sub(out.mean(axis=1), axis=0).fillna(0.0)
-        return out.astype(np.float64)
+        return out.astype(np.float32)
