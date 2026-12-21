@@ -11,8 +11,8 @@ class MyPredictor(Predictor):
     """Ridge regression on ranked trailing averages, very slow smoothing."""
 
     RIDGE = 0.02        # regularisation strength
-    SPAN = 1600         # smoothing of the signal, in hours
-    BASELINE = 1900     # slow trailing level removed from the signal, in hours
+    SPAN = 1800         # smoothing of the signal, in hours
+    BASELINE = 2000     # slow trailing level removed from the signal, in hours
 
     def __init__(self):
         self.weights = None
