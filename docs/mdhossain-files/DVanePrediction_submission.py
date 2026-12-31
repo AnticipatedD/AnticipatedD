@@ -1,3 +1,11 @@
+# /// script
+# dependencies = [
+#   "numpy",
+#   "pandas",
+#   "scikit-learn",
+# ]
+# ///
+
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import Ridge
@@ -17,7 +25,7 @@ class MyPredictor(Predictor):
     def __init__(
         self,
         alpha: float = 10.0,
-        ema_halflife: float = 5.0,
+        ema_halflife: float = 22.0,
         fast_blend: float = 0.30,
         trade_band: float = 0.015,
     ):
@@ -41,18 +49,18 @@ class MyPredictor(Predictor):
 
         # Blend fast and slow feature horizons without duplicating columns
         blended_features = (
-            0.50 * fast_rank
-            + 0.30 * med_rank
-            + 0.20 * slow_rank
+            0.60 * fast_rank
+            + 0.25 * med_rank
+            + 0.15 * slow_rank
         )
         return blended_features.stack(level=1, future_stack=True)
 
     def _apply_causal_ema(self, raw_pred: pd.DataFrame) -> pd.DataFrame:
-        if self.ema_halflife <= 2:
+        if self.ema_halflife <= 0:
             return raw_pred
 
         # Batch mode: full time-series window passed at once
-        if len(raw_pred) > 0:
+        if len(raw_pred) > 1:
             return raw_pred.ewm(halflife=self.ema_halflife, axis=0).mean()
 
         # Streaming mode: single timestamp passed sequentially
@@ -70,7 +78,7 @@ class MyPredictor(Predictor):
         return pd.DataFrame([self._ema_state.values], index=raw_pred.index, columns=raw_pred.columns)
 
     def _apply_hysteresis_band(self, target_weights: pd.DataFrame) -> pd.DataFrame:
-        if self.trade_band <= 2:
+        if self.trade_band <= 0:
             return target_weights
 
         # Batch mode
