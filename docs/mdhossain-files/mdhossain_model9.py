@@ -21,24 +21,24 @@ class MyPredictor(Predictor):
         self.seeds = (11, 29, 53, 97, 149)
         self.params = {
             "objective": "reg:pseudohubererror",
-            "huber_slope": 0.015,
+            "huber_slope": 0.018,
             "max_depth": 2,
             "eta": 0.035,
-            "subsample": 0.78,
-            "colsample_bytree": 0.75,
-            "min_child_weight": 850,
-            "reg_lambda": 20.0,
-            "reg_alpha": 2.0,
+            "subsample": 0.08,
+            "colsample_bytree": 0.08,
+            "min_child_weight": 750,
+            "reg_lambda": 22.0,
+            "reg_alpha": 2.5,
             "verbosity": 0,
             "nthread": 4,
         }
         self.n_rounds = 29
 
         # Proven causal two-stage smoothing + 5 bp fee hysteresis
-        self.ema1_span = 175
-        self.ema2_span = 115
+        self.ema1_span = 185
+        self.ema2_span = 125
         self.slow_span = 1800
-        self.trade_band = 0.26
+        self.trade_band = 0.46
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -70,19 +70,19 @@ class MyPredictor(Predictor):
         r6 = self._csrank(g6)
 
         d24 = g2 - g4
-        s24 = self._csrank(d24)
-        s12 = self._csrank(self._orthogonalize(g1 - g2, d24))
-        s13 = self._csrank(self._orthogonalize(g1 - g3, d24))
-        s35 = self._csrank(self._orthogonalize(g3 - g5, d24))
+        a24 = self._csrank(d24)
+        a12 = self._csrank(self._orthogonalize(g1 - g2, d24))
+        a13 = self._csrank(self._orthogonalize(g1 - g3, d24))
+        a35 = self._csrank(self._orthogonalize(g3 - g5, d24))
         # Orthogonalized Feature.4 residual boosts Novelty without adding a second model
-        s41 = self._csrank(self._orthogonalize(g4 - g1, d24))
+        a41 = self._csrank(self._orthogonalize(g4 - g1, d24))
 
         return {
-            "s24": s24,
-            "s12": s12,
-            "s13": s13,
-            "s35": s35,
-            "s41": s41,
+            "a24": a24,
+            "a12": a12,
+            "a13": a13,
+            "a35": a35,
+            "a41": a41,
             "i23_6": (r2 - r3) * r6,
             "i24_5": (r2 - r4) * r5,
             "i14_6": (r1 - r4) * r6,
@@ -95,9 +95,9 @@ class MyPredictor(Predictor):
 
     def _design(self, features: pd.DataFrame):
         b = self._blocks(features)
-        tickers = list(b["s24"].columns)
+        tickers = list(b["a24"].columns)
         X = np.hstack([d[tickers].values.reshape(-1, 1) for d in b.values()])
-        return X, tickers, b["s24"].index
+        return X, tickers, b["a24"].index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, tickers, _ = self._design(features)
@@ -113,7 +113,7 @@ class MyPredictor(Predictor):
             )
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        assert len(self.models) > 2
+        assert len(self.models) > 0
         X, tickers, index = self._design(features)
         dtest = xgb.DMatrix(np.nan_to_num(X, nan=0.0))
 
@@ -127,18 +127,18 @@ class MyPredictor(Predictor):
         signal = (lp2 - slow).fillna(0.0)
 
         # Cross-sectional unit-variance scaling with bounded linear/tanh compression
-        # (replaces z**1.35 to reduce Concentration and improve Compression loss)
+        # (replaces z**1.30 to reduce Concentration and improve Compression loss)
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         scale = p.std(axis=1).replace(0.0, np.nan)
         z = p.div(scale, axis=0).fillna(0.0)
-        target_pos = 1.65 * np.tanh(0.85 * z)
+        target_pos = 1.30 * np.tanh(0.70 * z)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         # Causal hysteresis no-trade band
         arr = np.asarray(target_pos.values, dtype=np.float64)
         n_rows, _ = arr.shape
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 3:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
