@@ -28,23 +28,23 @@ class GeometricHybridPredictor(Predictor):
             "extra_trees": False,
             "num_leaves": 5,
             "max_depth": 2,
-            "learning_rate": 0.03,
-            "subsample": 0.75,
+            "learning_rate": 0.035,
+            "subsample": 0.08,
             "subsample_freq": 1,
-            "colsample_bytree": 0.70,
-            "min_child_samples": 950,
-            "reg_alpha": 2.0,
-            "reg_lambda": 22.0,
+            "colsample_bytree": 0.08,
+            "min_child_samples": 550,
+            "reg_alpha": 2.5,
+            "reg_lambda": 5.0,
             "n_estimators": 40,
             "n_jobs": 4,
             "verbose": -1,
         }
-        self.ridge_alpha = 4000.0
-        self.primary_blend = 0.44
-        self.orth_blend = 0.90
-        self.smooth_span = 96
-        self.slow_span = 1000
-        self.trade_band = 0.22
+        self.ridge_alpha = 8000.0
+        self.primary_blend = 0.24
+        self.orth_blend = 190
+        self.smooth_span = 120
+        self.slow_span = 1900
+        self.trade_band = 0.52
 
     @staticmethod
     def _robust_tanh(df: pd.DataFrame) -> pd.DataFrame:
@@ -77,7 +77,7 @@ class GeometricHybridPredictor(Predictor):
         c = df.sub(df.mean(axis=1), axis=0).fillna(0.0)
         std = c.std(axis=1)
         safe_std = std.where(std > 1e-12, 1.0)
-        return c.div(safe_std, axis=0).where(std > 1e-12, 0.0)
+        return c.div(safe_std, axis=0).where(std > 1e-12, 1.0)
 
     def _design_views(self, features: pd.DataFrame):
         g = {i: features[f"Feature.{i}"] for i in range(1, 7)}
@@ -89,26 +89,26 @@ class GeometricHybridPredictor(Predictor):
         rat_31 = self._csrank((t[3] - t[1]) / (0.5 + energy))
         rat_42 = self._csrank((t[4] - t[2]) / (0.5 + energy))
 
-        geom_246 = np.sign(t[2] - t[4]) * np.sqrt((t[2] - t[4]).abs() * r[6].abs())
-        geom_315 = np.sign(t[3] - t[1]) * np.sqrt((t[3] - t[1]).abs() * r[5].abs())
+        geom_164 = np.sign(t[2] - t[4]) * np.sqrt((t[2] - t[4]).abs() * r[6].abs())
+        geom_416 = np.sign(t[3] - t[1]) * np.sqrt((t[3] - t[1]).abs() * r[5].abs())
 
         primary_blocks = [
             rat_24,
             rat_31,
             rat_42,
-            geom_246,
-            geom_315,
+            geom_164,
+            geom_416,
             t[5] * t[6],
             t[2] * t[6],
             r[6] - r[5],
             t[6],
         ]
 
-        d14 = t[1] - t[4]
-        d23 = t[2] - t[3]
+        a14 = t[1] - t[4]
+        a23 = t[2] - t[3]
         orth_blocks = [
-            self._csrank(self._orthogonalize(d14 * t[5], t[6])),
-            self._csrank(self._orthogonalize(d23 * t[6], t[5])),
+            self._csrank(self._orthogonalize(a14 * t[5], t[6])),
+            self._csrank(self._orthogonalize(a23 * t[6], t[5])),
             self._csrank(self._orthogonalize((t[1] ** 2) - (t[4] ** 2), t[6])),
             self._csrank(self._orthogonalize((t[2] ** 2) - (t[3] ** 2), t[5])),
             self._csrank(self._orthogonalize((t[5] ** 3) - (t[6] ** 3), t[6] - t[5])),
@@ -122,7 +122,7 @@ class GeometricHybridPredictor(Predictor):
             [b[tickers].to_numpy(dtype=np.float32).reshape(-1, 1) for b in primary_blocks]
         )
         X_orth = np.hstack(
-            [b[tickers].to_numpy(dtype=np.float64).reshape(-1, 1) for b in orth_blocks]
+            [b[tickers].to_numpy(dtype=np.float32).reshape(-1, 1) for b in orth_blocks]
         )
         return X_prim, X_orth, tickers, rat_24.index
 
@@ -133,7 +133,7 @@ class GeometricHybridPredictor(Predictor):
         y_f64 = y_df.to_numpy(dtype=np.float64).reshape(-1)
 
         ok = np.isfinite(y_f32) & np.isfinite(X_prim).all(axis=1) & np.isfinite(X_orth).all(axis=1)
-        if np.sum(ok) < 100:
+        if np.sum(ok) < 18:
             self.lgb_models = []
             self.ridge_weights = None
             return
@@ -162,7 +162,7 @@ class GeometricHybridPredictor(Predictor):
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
         X_prim, X_orth, tickers, index = self._design_views(features)
         if not self.lgb_models or self.ridge_weights is None:
-            return pd.DataFrame(0.0, index=index, columns=tickers, dtype=np.float64)
+            return pd.DataFrame(0.0, index=index, columns=tickers, dtype=np.float32)
 
         Xp_clean = np.nan_to_num(X_prim, nan=0.0, posinf=0.0, neginf=0.0)
         Xo_clean = np.nan_to_num(X_orth, nan=0.0, posinf=0.0, neginf=0.0)
@@ -184,14 +184,14 @@ class GeometricHybridPredictor(Predictor):
         tilt = sm.shift(1).ewm(span=self.slow_span, min_periods=1).mean()
         signal = (sm - tilt).fillna(0.0)
 
-        z = self._row_norm(signal).clip(-2.8, 2.8)
-        target_pos = np.sign(z) * (z.abs() ** 1.15)
+        z = self._row_norm(signal).clip(-3.0, 3.0)
+        target_pos = np.sign(z) * (z.abs() ** 1.40)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
-        arr = np.asarray(target_pos.values, dtype=np.float64)
+        arr = np.asarray(target_pos.values, dtype=np.float32)
         n_rows, _ = arr.shape
         held = np.zeros_like(arr)
-        if n_rows > 0:
+        if n_rows > 2:
             curr = arr[0].copy()
             held[0] = curr
             band = self.trade_band
