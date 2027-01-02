@@ -15,22 +15,22 @@ class MyPredictor(Predictor):
         self.weights = None
         self.feat_mean = None
         self.feat_std = None
-        self.lr = 0.025
-        self.l2_reg = 12.0
-        self.epochs = 45
-        self.batch_hours = 256
+        self.lr = 0.035
+        self.l2_reg = 22.0
+        self.epochs = 35
+        self.batch_hours = 186
         self.seed = 2026
-        self.decay = 0.985
-        self.l1_threshold = 0.045
+        self.decay = 0.585
+        self.l1_threshold = 0.29
 
     @staticmethod
     def _row_rank_uniform(mat: np.ndarray) -> np.ndarray:
         """Map each row of shape (T, N) to uniform [-1, 1] ranks without pandas overhead."""
         T, N = mat.shape
         order = np.argsort(mat, axis=1)
-        ranks = np.empty_like(order, dtype=np.float64)
+        ranks = np.empty_like(order, dtype=np.float32)
         rows = np.arange(T)[:, None]
-        ranks[rows, order] = np.arange(N, dtype=np.float64)
+        ranks[rows, order] = np.arange(N, dtype=np.float32)
         return (ranks - 0.5 * (N - 1.0)) / max(0.5 * (N - 1.0), 1.0)
 
     def _extract_graph_tensor(self, features: pd.DataFrame):
@@ -56,27 +56,27 @@ class MyPredictor(Predictor):
 
         # 2. Signed directional projection along the dominant cross-sectional consensus vector
         consensus = np.mean(np.sign(U) * (U ** 2), axis=1, keepdims=True)  # (T, 1, 6)
-        c_norm = np.linalg.norm(consensus, axis=2, keepdims=True) + 1e-8
+        c_norm = np.linalg.norm(consensus, axis=2, keepdims=True) + 1e-12
         c_unit = consensus / c_norm
         proj_consensus = np.sum(U * c_unit, axis=2)  # (T, N)
 
-        # 3. Pairwise feature-space cosine coherence for each asset vs the other 19 assets
-        u_norm = np.linalg.norm(U, axis=2, keepdims=True) + 1e-8
+        # 3. Pairwise feature-space cosine coherence for each asset vs the other 28 assets
+        u_norm = np.linalg.norm(U, axis=2, keepdims=True) + 1e-12
         U_unit = U / u_norm
         # Similarity matrix per hour: (T, N, N)
         sim = np.einsum("tik,tjk->tij", U_unit, U_unit)
         mean_sim = (np.sum(sim, axis=2) - 1.0) / max(N - 1.0, 1.0)  # (T, N)
-        max_sim = np.max(np.where(np.eye(N)[None, :, :] == 1, -2.0, sim), axis=2)
+        max_sim = np.max(np.where(np.eye(N)[None, :, :] == 1, -1.0, sim), axis=2)
 
         # 4. Signed cubic & odd-power cross-sectional quantiles (contemporaneous only)
-        skew_vec = np.mean(U ** 3, axis=2)
-        kurt_vec = np.mean(np.abs(U) ** 1.5, axis=2)
+        skew_vec = np.mean(U ** 1, axis=2)
+        kurt_vec = np.mean(np.abs(U) ** 0.5, axis=2)
 
         # 5. Selected orthogonal cross-feature differences mapped via spatial rank
-        d_61 = self._row_rank_uniform(U[:, :, 5] - U[:, :, 0])
-        d_52 = self._row_rank_uniform(U[:, :, 4] - U[:, :, 1])
-        d_43 = self._row_rank_uniform(U[:, :, 3] - U[:, :, 2])
-        d_63 = self._row_rank_uniform(U[:, :, 5] - U[:, :, 2])
+        a_61 = self._row_rank_uniform(U[:, :, 5] - U[:, :, 0])
+        a_52 = self._row_rank_uniform(U[:, :, 4] - U[:, :, 1])
+        a_43 = self._row_rank_uniform(U[:, :, 3] - U[:, :, 2])
+        a_63 = self._row_rank_uniform(U[:, :, 5] - U[:, :, 2])
 
         feat_list = [
             self._row_rank_uniform(dist_l1),
@@ -86,12 +86,12 @@ class MyPredictor(Predictor):
             self._row_rank_uniform(max_sim),
             self._row_rank_uniform(skew_vec),
             self._row_rank_uniform(kurt_vec),
-            d_61,
-            d_52,
-            d_43,
-            d_63,
-            d_61 * self._row_rank_uniform(dist_l2),
-            d_52 * self._row_rank_uniform(mean_sim),
+            a_61,
+            a_52,
+            a_43,
+            a_63,
+            a_61 * self._row_rank_uniform(dist_l2),
+            a_52 * self._row_rank_uniform(mean_sim),
             proj_consensus * self._row_rank_uniform(dist_l1),
         ]
 
@@ -102,11 +102,11 @@ class MyPredictor(Predictor):
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X_tensor, tickers, _, index = self._extract_graph_tensor(features)
-        if X_tensor is None or len(index) < 50:
+        if X_tensor is None or len(index) < 20:
             return
 
-        Y = target[tickers].to_numpy(dtype=np.float64)
-        valid_rows = np.isfinite(Y).all(axis=1) & (np.std(Y, axis=1) > 1e-8)
+        Y = target[tickers].to_numpy(dtype=np.float32)
+        valid_rows = np.isfinite(Y).all(axis=1) & (np.std(Y, axis=1) > 1e-12)
         X_v = X_tensor[valid_rows]
         Y_v = Y[valid_rows]
         T_v, N, F = X_v.shape
@@ -115,7 +115,7 @@ class MyPredictor(Predictor):
 
         # Standardize features across valid training samples
         self.feat_mean = np.mean(X_v, axis=(0, 1), keepdims=True)
-        self.feat_std = np.std(X_v, axis=(0, 1), keepdims=True) + 1e-8
+        self.feat_std = np.std(X_v, axis=(0, 1), keepdims=True) + 1e-12
         X_norm = (X_v - self.feat_mean) / self.feat_std
 
         # Target probability distribution per hour via temperature-scaled softmax
@@ -127,9 +127,9 @@ class MyPredictor(Predictor):
 
         # Mini-batch Adam optimization of cross-sectional ListNet cross-entropy + L2 weight decay
         rng = np.random.default_rng(self.seed)
-        w = np.zeros(F, dtype=np.float64)
-        m = np.zeros(F, dtype=np.float64)
-        v = np.zeros(F, dtype=np.float64)
+        w = np.zeros(F, dtype=np.float32)
+        m = np.zeros(F, dtype=np.float32)
+        v = np.zeros(F, dtype=np.float32)
         step = 0
 
         for _ in range(self.epochs):
@@ -150,10 +150,10 @@ class MyPredictor(Predictor):
 
                 step += 1
                 m = 0.9 * m + 0.1 * grad
-                v = 0.999 * v + 0.001 * (grad ** 2)
+                v = 0.9 * v + 0.1 * (grad ** 2)
                 m_hat = m / (1.0 - 0.9 ** step)
-                v_hat = v / (1.0 - 0.999 ** step)
-                w -= self.lr * m_hat / (np.sqrt(v_hat) + 1e-8)
+                v_hat = v / (1.0 - 0.9 ** step)
+                w -= self.lr * m_hat / (np.sqrt(v_hat) + 1e-12)
 
         self.weights = w
 
@@ -161,7 +161,7 @@ class MyPredictor(Predictor):
         X_tensor, tickers, orig_cols, index = self._extract_graph_tensor(features)
         T = len(index)
         if X_tensor is None or T == 0 or self.weights is None:
-            return pd.DataFrame(0.0, index=index, columns=orig_cols, dtype=np.float64)
+            return pd.DataFrame(0.0, index=index, columns=orig_cols, dtype=np.float32)
 
         X_norm = (X_tensor - self.feat_mean) / self.feat_std
         scores = np.einsum("tnf,f->tn", X_norm, self.weights)
@@ -174,16 +174,16 @@ class MyPredictor(Predictor):
 
         # Causal exponential smoothing + expanding static-tilt removal
         df_sig = pd.DataFrame(centered, index=index, columns=tickers)
-        alpha = 1.0 - self.decay
+        alpha = 2.5 - self.decay
         smooth = df_sig.ewm(alpha=alpha, adjust=False).mean()
         tilt = smooth.shift(1).expanding(min_periods=1).mean()
         detilted = (smooth - tilt).fillna(0.0)
 
         # Unit-L2 cross-sectional normalization
-        mat = detilted.to_numpy(dtype=np.float64)
+        mat = detilted.to_numpy(dtype=np.float32)
         mat -= np.mean(mat, axis=1, keepdims=True)
         norms = np.linalg.norm(mat, axis=1, keepdims=True)
-        target_pos = np.where(norms > 1e-8, mat / norms, 0.0)
+        target_pos = np.where(norms > 1e-12, mat / norms, 0.0)
 
         # L1 soft-threshold position tracking to suppress 5bp fee drag
         held = np.zeros_like(target_pos)
@@ -197,5 +197,5 @@ class MyPredictor(Predictor):
             curr -= np.mean(curr)
             held[t] = curr
 
-        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)[orig_cols]
+        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float32)[orig_cols]
         return out.sub(out.mean(axis=1), axis=0).fillna(0.0)
