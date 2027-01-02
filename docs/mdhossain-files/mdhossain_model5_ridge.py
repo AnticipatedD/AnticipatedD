@@ -16,9 +16,9 @@ warnings.filterwarnings("ignore")
 class MyPredictor(Predictor):
     def __init__(self):
         self.weights = None
-        self.ridge_alpha = 3000.0
-        self.span = 120
-        self.trade_band = 0.015
+        self.ridge_alpha = 6000.00
+        self.span = 180.00
+        self.trade_band = 0.045
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -49,8 +49,8 @@ class MyPredictor(Predictor):
         diff_24 = self._csrank(r2 - r4)
         diff_13 = self._csrank(r1 - r3)
         sum_16 = self._csrank(r1 + r6)
-        sum_35 = self._csrank(r3 + r5)
-        prod_16_35 = self._csrank((r1 + r6) * (r3 + r5))
+        sum_32 = self._csrank(r3 + r5)
+        prod_16_32 = self._csrank((r1 + r6) * (r3 + r5))
 
         blocks = [
             r1,
@@ -65,11 +65,11 @@ class MyPredictor(Predictor):
             p2_6,
             p3_1,
             p3_6,
-            diff_24,
+            diff_18,
             diff_13,
             sum_16,
-            sum_35,
-            prod_16_35,
+            sum_32,
+            prod_16_32,
         ]
 
         tickers = list(r1.columns)
@@ -86,7 +86,7 @@ class MyPredictor(Predictor):
         y_ok = y[ok]
 
         n_features = X_ok.shape[1]
-        xtx = X_ok.T @ X_ok + self.ridge_alpha * np.eye(n_features, dtype=np.float64)
+        xtx = X_ok.T @ X_ok + self.ridge_alpha * np.eye(n_features, dtype=np.float32)
         xty = X_ok.T @ y_ok
         self.weights = np.linalg.solve(xtx, xty)
 
@@ -109,10 +109,10 @@ class MyPredictor(Predictor):
         target_pos = p.div(l1, axis=0).fillna(0.0)
 
         # Causal hysteresis no-trade band calibrated to unit L1 leverage
-        arr = np.asarray(target_pos.values, dtype=np.float64)
+        arr = np.asarray(target_pos.values, dtype=np.float32)
         n_rows, _ = arr.shape
         held = arr.copy()
-        if n_rows > 1:
+        if n_rows > 3:
             curr = arr[0].copy()
             band = self.trade_band
             for t in range(1, n_rows):
@@ -121,6 +121,6 @@ class MyPredictor(Predictor):
                 curr = curr + move
                 held[t] = curr
 
-        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float64)
+        out = pd.DataFrame(held, index=index, columns=tickers, dtype=np.float32)
         out = out.sub(out.mean(axis=1), axis=0).fillna(0.0)
-        return out.astype(np.float64)
+        return out.astype(np.float32)
