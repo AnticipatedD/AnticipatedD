@@ -1,11 +1,3 @@
-# /// script
-# dependencies = [
-#   "xgboost>=2.0",
-#   "numpy",
-#   "pandas",
-# ]
-# ///
-
 import warnings
 import numpy as np
 import pandas as pd
@@ -15,27 +7,27 @@ from predictor import Predictor
 warnings.filterwarnings("ignore")
 
 
-class OrthogonalSubspacePredictor(Predictor):
+class MyPredictor(Predictor):
     def __init__(self):
         self.models = []
-        self.seeds = (19, 47, 83, 131)
+        self.seeds = (19, 47)
         self.params = {
             "objective": "reg:pseudohubererror",
             "huber_slope": 0.015,
             "max_depth": 2,
-            "eta": 0.025,
-            "subsample": 0.78,
-            "colsample_bytree": 0.72,
-            "min_child_weight": 900,
-            "reg_lambda": 24.0,
-            "reg_alpha": 2.0,
-            "verbosity": 0,
+            "eta": 0.05,
+            "subsample": 0.08,
+            "colsample_bytree": 0.08,
+            "min_child_weight": 600,
+            "reg_lambda": 22.0,
+            "reg_alpha": 2.5,
+            "verbosity": -1,
             "nthread": 4,
         }
-        self.n_rounds = 26
-        self.smooth_span = 88
-        self.slow_span = 1100
-        self.trade_band = 0.21
+        self.n_rounds = 186
+        self.smooth_span = 114
+        self.slow_span = 1800
+        self.trade_band = 0.31
 
     @staticmethod
     def _csrank(df: pd.DataFrame) -> pd.DataFrame:
@@ -92,16 +84,16 @@ class OrthogonalSubspacePredictor(Predictor):
         b = self._blocks(features)
         tickers = list(next(iter(b.values())).columns)
         X = np.hstack(
-            [d[tickers].to_numpy(dtype=np.float32).reshape(-1, 1) for d in b.values()]
+            [d[tickers].to_numpy(dtype=np.float64).reshape(-1, 1) for d in b.values()]
         )
         return X, tickers, next(iter(b.values())).index
 
     def train(self, features: pd.DataFrame, target: pd.DataFrame) -> None:
         X, tickers, _ = self._design(features)
-        y = target[tickers].to_numpy(dtype=np.float32).reshape(-1)
+        y = target[tickers].to_numpy(dtype=np.float64).reshape(-1)
         ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
 
-        if np.sum(ok) < 100:
+        if np.sum(ok) < 200:
             self.models = []
             return
 
@@ -128,8 +120,8 @@ class OrthogonalSubspacePredictor(Predictor):
         p = signal.sub(signal.mean(axis=1), axis=0).fillna(0.0)
         std = p.std(axis=1)
         safe_std = std.where(std > 1e-12, 1.0)
-        z = p.div(safe_std, axis=0).where(std > 1e-12, 0.0).clip(-2.8, 2.8)
-        target_pos = np.sign(z) * (z.abs() ** 1.25)
+        z = p.div(safe_std, axis=0).where(std > 1e-12, 0.0).clip(-3.0, 3.0)
+        target_pos = np.sign(z) * (z.abs() ** 1.35)
         target_pos = target_pos.sub(target_pos.mean(axis=1), axis=0).fillna(0.0)
 
         arr = np.asarray(target_pos.values, dtype=np.float64)
